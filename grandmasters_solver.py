@@ -29,6 +29,7 @@ TRACKS = (*STATS, "skill_points")
 COLORS = ("red", "blue", "yellow")
 FINALE = 78
 FINISH = FINALE + 1
+STAT_SOFT_CAP = 1200
 TARGETS = dict(zip(STATS, (1500, 800, 1200, 600, 1100), strict=True))
 # GameWith's published sample, including the separate Night Owl outcome.
 REST = ((975, 70, False), (2226, 50, False), (492, 30, False), (140, 30, True))
@@ -672,7 +673,7 @@ def support_bonds(slots, hinted=()):
 
 
 def half_gain(value, gain):
-    ordinary = min(max(0, 1200 - value), gain)
+    ordinary = min(max(0, STAT_SOFT_CAP - value), gain)
     return ordinary + (gain - ordinary) // 2
 
 
@@ -949,6 +950,15 @@ def root_actions(snapshot, s, model):
     return options
 
 
+def effective_stat(value):
+    return value - 0.5 * max(0, value - STAT_SOFT_CAP)
+
+
+def stat_utility(value, target, surplus_weight):
+    difference = effective_stat(value) - effective_stat(target)
+    return difference if difference < 0 else surplus_weight * difference
+
+
 def utility(s, model):
     # Career-end objective. Once a minimum is met, only the configured surplus value applies.
     return (
@@ -958,10 +968,7 @@ def utility(s, model):
         - sum(model.chain_value.get(card_id, 0) for card_id in s.dead_chains)
         + sum(
             model.weights[key]
-            * (
-                -max(0, model.targets[key] - value)
-                + model.surplus_weight * max(0, value - model.targets[key])
-            )
+            * stat_utility(value, model.targets[key], model.surplus_weight)
             for key, value in zip(STATS, s.stats, strict=True)
         )
     )
@@ -1057,15 +1064,19 @@ def race_guidance(s, model, checkpoint, forced_races):
         return 0.0
     base_stat, sp = FINALE_REWARD if checkpoint == FINALE else YEAR_END[checkpoint][1:]
     # Approximate the utility of the race bonus, excluding insight-level awards.
-    stat_weight = sum(
-        model.weights[key] * (1 if value < model.targets[key] else model.surplus_weight)
-        for key, value in zip(STATS, s.stats, strict=True)
-    )
-    bonus = (
-        0.35
-        * (1 + model.race_bonus / 100)
-        * (stat_weight * base_stat + model.sp_weight * sp)
-    )
+    ratio = 1 + model.race_bonus / 100
+    ordinary = int(base_stat * ratio)
+    boosted = int(base_stat * ratio * 1.35)
+    bonus = 0.35 * ratio * model.sp_weight * sp
+    for key, value, cap in zip(STATS, s.stats, model.caps, strict=True):
+        before, after = ordinary, boosted
+        if checkpoint == FINALE:
+            before, after = half_gain(value, before), half_gain(value, after)
+        target = model.targets[key]
+        bonus += model.weights[key] * (
+            stat_utility(min(cap, value + after), target, model.surplus_weight)
+            - stat_utility(min(cap, value + before), target, model.surplus_weight)
+        )
     turns = checkpoint - s.turn
     if s.active:
         chance = (
