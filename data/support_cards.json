@@ -1,0 +1,297 @@
+{
+  "30007": {
+    "name": "El Condor Pasa",
+    "type": "power",
+    "priority": 50,
+    "unique_priority": 20,
+    "friendship": 20,
+    "unique_friendship": 10,
+    "training": 10,
+    "mood": 40,
+    "flat": {
+      "power": 1
+    },
+    "race_bonus": 10,
+    "by_limit_break": {
+      "0": {
+        "friendship": 15,
+        "training": 0,
+        "mood": 30,
+        "priority": 35,
+        "flat": {},
+        "race_bonus": 5
+      },
+      "1": {
+        "friendship": 16,
+        "training": 0,
+        "mood": 33,
+        "priority": 40,
+        "race_bonus": 6
+      },
+      "2": {
+        "friendship": 18,
+        "training": 0,
+        "mood": 36,
+        "priority": 45,
+        "race_bonus": 7
+      },
+      "3": {
+        "training": 5,
+        "race_bonus": 8
+      }
+    }
+  },
+  "30010": {
+    "name": "Fine Motion",
+    "type": "wit",
+    "priority": 35,
+    "friendship": 25,
+    "training": 15,
+    "mood": 30,
+    "flat": {
+      "wit": 1
+    },
+    "wit_recovery": 5,
+    "race_bonus": 10,
+    "unique_friendship": 10,
+    "by_limit_break": {
+      "0": {
+        "friendship": 20,
+        "training": 10,
+        "mood": 0,
+        "priority": 20,
+        "flat": {},
+        "wit_recovery": 3,
+        "race_bonus": 5
+      },
+      "1": {
+        "friendship": 21,
+        "training": 11,
+        "mood": 0,
+        "priority": 25,
+        "wit_recovery": 3,
+        "race_bonus": 6
+      },
+      "2": {
+        "friendship": 23,
+        "training": 12,
+        "mood": 0,
+        "priority": 30,
+        "wit_recovery": 4,
+        "race_bonus": 7
+      },
+      "3": {
+        "training": 13,
+        "mood": 15,
+        "wit_recovery": 4,
+        "race_bonus": 8
+      }
+    }
+  },
+  "30034": {
+    "name": "Rice Shower",
+    "type": "power",
+    "priority": 50,
+    "friendship": 30,
+    "training": 15,
+    "flat": {
+      "stamina": 1,
+      "power": 1
+    },
+    "race_bonus": 5,
+    "by_limit_break": {
+      "0": {
+        "friendship": 25,
+        "training": 5,
+        "priority": 35,
+        "flat": {
+          "stamina": 1
+        },
+        "race_bonus": 1
+      },
+      "1": {
+        "friendship": 26,
+        "training": 5,
+        "priority": 40,
+        "race_bonus": 2
+      },
+      "2": {
+        "friendship": 27,
+        "training": 5,
+        "priority": 45,
+        "race_bonus": 3
+      },
+      "3": {
+        "friendship": 28,
+        "training": 10
+      }
+    }
+  },
+  "30101": {
+    "name": "Agnes Tachyon",
+    "type": "speed",
+    "priority": 80,
+    "friendship": 20,
+    "training": 5,
+    "flat": {
+      "speed": 1,
+      "skill_points": 2
+    },
+    "max_bond_friendship": 20,
+    "by_limit_break": {
+      "0": {
+        "friendship": 15,
+        "priority": 50,
+        "flat": {}
+      },
+      "1": {
+        "friendship": 16,
+        "priority": 57,
+        "flat": {
+          "speed": 1
+        }
+      },
+      "2": {
+        "friendship": 18,
+        "priority": 65,
+        "flat": {
+          "speed": 1
+        }
+      },
+      "3": {
+        "priority": 72,
+        "flat": {
+          "speed": 1,
+          "skill_points": 1
+        }
+      }
+    }
+  },
+  "30107": {
+    "name": "Maruzensky",
+    "type": "speed",
+    "priority": 35,
+    "friendship": 25,
+    "level_training": 5,
+    "mood": 30,
+    "flat": {
+      "speed": 1,
+      "power": 1
+    },
+    "race_bonus": 5,
+    "by_limit_break": {
+      "0": {
+        "friendship": 20,
+        "mood": 0,
+        "priority": 20,
+        "flat": {
+          "speed": 1
+        },
+        "race_bonus": 1
+      },
+      "1": {
+        "friendship": 21,
+        "mood": 0,
+        "priority": 25,
+        "race_bonus": 2
+      },
+      "2": {
+        "friendship": 23,
+        "mood": 0,
+        "priority": 30,
+        "race_bonus": 3
+      },
+      "3": {
+        "mood": 15
+      }
+    }
+  },
+  "30134": {
+    "name": "Mejiro Ramonu",
+    "type": "wit",
+    "priority": 50,
+    "friendship": 35,
+    "flat": {
+      "wit": 2,
+      "skill_points": 1
+    },
+    "wit_recovery": 5,
+    "race_bonus": 5,
+    "speed_skill_training": 4,
+    "by_limit_break": {
+      "0": {
+        "friendship": 25,
+        "priority": 35,
+        "flat": {},
+        "wit_recovery": 3,
+        "race_bonus": 1
+      },
+      "1": {
+        "friendship": 27,
+        "priority": 40,
+        "flat": {
+          "skill_points": 1
+        },
+        "wit_recovery": 3,
+        "race_bonus": 2
+      },
+      "2": {
+        "friendship": 30,
+        "priority": 45,
+        "flat": {
+          "skill_points": 1
+        },
+        "wit_recovery": 4,
+        "race_bonus": 3
+      },
+      "3": {
+        "friendship": 32,
+        "flat": {
+          "wit": 1,
+          "skill_points": 1
+        },
+        "wit_recovery": 4
+      }
+    }
+  },
+  "30137": {
+    "name": "Progenitors and Guides",
+    "friend": true,
+    "group": true,
+    "training": 10,
+    "flat": {
+      "speed": 1,
+      "stamina": 1,
+      "power": 1
+    },
+    "friendship": 20,
+    "max_bond_friendship": 10,
+    "max_bond_mood": 15,
+    "max_bond_sp": 1,
+    "wit_recovery": 2,
+    "by_limit_break": {
+      "0": {
+        "friendship": 15,
+        "training": 0,
+        "flat": {
+          "speed": 1,
+          "power": 1
+        },
+        "wit_recovery": 1
+      },
+      "1": {
+        "friendship": 16,
+        "training": 0,
+        "wit_recovery": 1
+      },
+      "2": {
+        "friendship": 18,
+        "training": 0,
+        "wit_recovery": 1
+      },
+      "3": {
+        "training": 5
+      }
+    }
+  }
+}

@@ -13,6 +13,8 @@ from functools import lru_cache
 from pathlib import Path
 
 from grandmasters_reader import (
+    CAMP_REST_GAINS,
+    CAMP_REST_NAME,
     FACILITY_THRESHOLDS,
     FRAGMENTS,
     GODDESS_COLORS,
@@ -295,9 +297,36 @@ def card_effects(row, catalog):
     return {**card, **by_limit_break.get(str(row.get("limit_break_count")), {})}
 
 
+@lru_cache(maxsize=1)
+def built_in_catalogs():
+    folder = Path(__file__).with_name("data")
+    return {
+        "cards": json.loads((folder / "support_cards.json").read_text(encoding="utf-8")),
+        "trainees": json.loads((folder / "trainees.json").read_text(encoding="utf-8")),
+    }
+
+
+def merge_catalogs(base, overlay):
+    # A card entry includes its base effects and limit-break overrides as a unit.
+    # Trainee overlays can supply just growth while retaining a curated calendar.
+    cards = {**base.get("cards", {}), **overlay.get("cards", {})}
+    trainees = dict(base.get("trainees", {}))
+    for card_id, trainee in overlay.get("trainees", {}).items():
+        trainees[card_id] = {**trainees.get(card_id, {}), **trainee}
+    return {"cards": cards, "trainees": trainees}
+
+
 def make_model(snapshot, config):
-    trainee = config.get("trainees", {}).get(str(snapshot["card_id"]), {})
-    card_catalog = config.get("cards", {})
+    catalogs = merge_catalogs(built_in_catalogs(), config)
+    trainee = catalogs["trainees"].get(str(snapshot["card_id"]), {})
+    races = trainee.get("races", {})
+    route = config.get("trainee_route")
+    if route is not None:
+        routes = trainee.get("race_routes", {})
+        if route not in routes:
+            raise ValueError(f'Unknown trainee route {route!r} for card {snapshot["card_id"]}')
+        races = {**races, **routes[route]}
+    card_catalog = catalogs["cards"]
     rows = snapshot["support_cards"] or []
     card_ids = [row["support_card_id"] for row in rows]
     targets = config.get("targets", TARGETS)
@@ -370,7 +399,7 @@ def make_model(snapshot, config):
         config.get("growth", trainee.get("growth", {})),
         targets,
         weights,
-        {int(k): v for k, v in config.get("races", trainee.get("races", {})).items()},
+        {int(k): v for k, v in config.get("races", races).items()},
         tuple(outings),
         config.get("race_bonus", sum(card.get("race_bonus", 0) for card in cards)),
         sp_weight,
@@ -551,11 +580,13 @@ def apply(s, action, outcome, model, rng):
     )
 
 
+def camp_rest(offer):
+    return Action(CAMP_REST_NAME, (Outcome(1, CAMP_REST_GAINS, offer),))
+
+
 def rest(s, offer):
     if camp(s.turn):
-        return Action(
-            "Camp rest", (Outcome(1, {"energy": 40, "motivation": 1}, offer),)
-        )
+        return camp_rest(offer)
     return Action(
         "Rest",
         tuple(
@@ -923,9 +954,11 @@ def root_actions(snapshot, s, model):
                             ),
                         )
                     )
+            elif kind == "camp_rest":
+                actions.append(camp_rest(offer))
             elif kind == "rest":
                 actions.append(rest(now, offer))
-            elif kind == "recreation" and not seen_recreation:
+            elif kind == "recreation" and not seen_recreation and not camp(now.turn):
                 seen_recreation = True
                 group_offer = (
                     ()
@@ -1421,6 +1454,11 @@ def main(argv=None):
         "path", type=Path, help="umadump ZIP, career/turns folder or turn JSON"
     )
     parser.add_argument(
+        "--catalog", type=Path, action="append", default=[],
+        help="load a support/trainee catalog overlay (repeatable)",
+    )
+    parser.add_argument("--trainee-route", help="select an alternate race route for this trainee")
+    parser.add_argument(
         "--config",
         type=Path,
         default=Path(__file__).with_name("champions_meeting.json"),
@@ -1461,6 +1499,11 @@ def main(argv=None):
         parser.error("--turn and --story-id are for replay")
     try:
         config = json.loads(args.config.read_text(encoding="utf-8"))
+        for path in args.catalog:
+            overlay = json.loads(path.read_text(encoding="utf-8"))
+            config.update(merge_catalogs(config, overlay))
+        if args.trainee_route is not None:
+            config["trainee_route"] = args.trainee_route
         if args.targets:
             config["targets"] = parse_targets(args.targets)
         if args.watch:

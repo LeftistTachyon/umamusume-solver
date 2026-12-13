@@ -1,0 +1,47 @@
+{
+  "cards": {
+    "30007": {
+      "name": "[パッションチャンピオーナ！]エルコンドルパサー",
+      "type": "power",
+      "friendship": 20,
+      "unique_friendship": 10,
+      "mood": 40,
+      "flat": {
+        "power": 1
+      },
+      "training": 10,
+      "race_bonus": 10,
+      "priority": 50,
+      "unique_priority": 20,
+      "wit_recovery": 0,
+      "by_limit_break": {
+        "0": {
+          "friendship": 15,
+          "mood": 30,
+          "flat": {},
+          "training": 0,
+          "race_bonus": 5,
+          "priority": 35
+        },
+        "1": {
+          "friendship": 16,
+          "mood": 33,
+          "training": 0,
+          "race_bonus": 6,
+          "priority": 40
+        },
+        "2": {
+          "friendship": 18,
+          "mood": 36,
+          "training": 0,
+          "race_bonus": 7,
+          "priority": 45
+        },
+        "3": {
+          "training": 5,
+          "race_bonus": 8
+        }
+      }
+    }
+  }
+}

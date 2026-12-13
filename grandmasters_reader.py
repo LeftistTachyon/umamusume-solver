@@ -96,6 +96,9 @@ COMMAND_KINDS = {
     8: "infirmary",
     10: "live",
 }
+CAMP_REST_ID = 304
+CAMP_REST_NAME = "Rest + Recreation"
+CAMP_REST_GAINS = {"energy": 40, "motivation": 1}
 PHASES = {
     0: "none",
     1: "turn_start",
@@ -485,16 +488,26 @@ def _attach_event_rewards(state, catalog, *, allow_active=False):
 def _move(command, scenario_commands, fragment_offers, disabled, decision_ready, chara):
     kind = COMMAND_KINDS.get(command["command_type"], "unknown")
     command_id = command["command_id"]
+    if kind == "recreation" and command_id == CAMP_REST_ID:
+        kind = "camp_rest"
     name = (
         TRAINING_IDS.get(command_id, f"training_{command_id}")
         if kind == "training"
         else kind
     )
+    offers = fragment_offers.get(command_id, [])
     delta = defaultdict(int)
     for part in [command, *scenario_commands.get(command_id, [])]:
         for row in part.get("params_inc_dec_info_array") or []:
             target = row["target_type"]
             delta[PARAMETERS.get(target, f"parameter_{target}")] += row["value"]
+    if kind == "camp_rest":
+        name = CAMP_REST_NAME
+        for key, value in CAMP_REST_GAINS.items():
+            delta.setdefault(key, value)
+        offers = offers or [
+            offer for offer in fragment_offers.get(0, []) if offer.get("command_type") == 3
+        ]
 
     enabled = None if command.get("is_enable") is None else bool(command["is_enable"])
     if command_id in disabled:
@@ -528,7 +541,7 @@ def _move(command, scenario_commands, fragment_offers, disabled, decision_ready,
         "energy_after_success": energy_after,
         "training_partner_ids": command.get("training_partner_array") or [],
         "hint_partner_ids": command.get("tips_event_partner_array") or [],
-        "fragment_offers": fragment_offers.get(command_id, []),
+        "fragment_offers": offers,
     }
 
 

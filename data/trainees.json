@@ -1,0 +1,257 @@
+{
+  "102602": {
+    "name": "Mihono Bourbon (Valentine)",
+    "source": "https://gametora.com/umamusume/characters/102602-mihono-bourbon",
+    "growth": {
+      "speed": 10,
+      "stamina": 10,
+      "power": 10
+    },
+    "races": {
+      "12": {
+        "name": "Junior Make Debut",
+        "mandatory": true,
+        "sp": 30,
+        "fans": 700,
+        "single_stat": 5
+      },
+      "23": {
+        "name": "Asahi Hai Futurity Stakes",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 7000
+      },
+      "30": {
+        "name": "Spring Stakes",
+        "mandatory": true,
+        "sp": 35,
+        "fans": 5400,
+        "single_stat": 8
+      },
+      "31": {
+        "name": "Satsuki Sho",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 11000
+      },
+      "34": {
+        "name": "Tokyo Yushun (Japanese Derby)",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 20000
+      },
+      "44": {
+        "name": "Kikuka Sho",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 12000
+      },
+      "56": {
+        "name": "Tenno Sho (Spring)",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 15000
+      },
+      "70": {
+        "name": "Japan Cup",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 30000
+      },
+      "72": {
+        "name": "Arima Kinen",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 30000
+      }
+    }
+  },
+  "103102": {
+    "name": "Ines Fujin (Valentine)",
+    "source": "https://gametora.com/umamusume/characters/103102-ines-fujin",
+    "growth": {
+      "speed": 14,
+      "guts": 8,
+      "wit": 8
+    },
+    "races": {
+      "12": {
+        "name": "Junior Make Debut",
+        "mandatory": true,
+        "sp": 30,
+        "fans": 700,
+        "single_stat": 5
+      },
+      "23": {
+        "name": "Asahi Hai Futurity Stakes",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 7000
+      },
+      "31": {
+        "name": "Satsuki Sho",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 11000
+      },
+      "34": {
+        "name": "Tokyo Yushun (Japanese Derby)",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 20000
+      },
+      "44": {
+        "name": "Kikuka Sho",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 12000
+      },
+      "48": {
+        "name": "Arima Kinen",
+        "optional": true,
+        "sp": 45,
+        "fans": 30000
+      },
+      "54": {
+        "name": "Osaka Hai",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 13500
+      },
+      "56": {
+        "name": "Tenno Sho (Spring)",
+        "optional": true,
+        "sp": 45,
+        "fans": 15000
+      },
+      "60": {
+        "name": "Takarazuka Kinen",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 15000
+      },
+      "68": {
+        "name": "Tenno Sho (Autumn)",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 15000
+      },
+      "70": {
+        "name": "Japan Cup",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 30000
+      }
+    },
+    "race_routes": {
+      "senior_arima": {
+        "70": {
+          "name": "Japan Cup",
+          "optional": true,
+          "sp": 45,
+          "fans": 30000
+        },
+        "72": {
+          "name": "Arima Kinen",
+          "mandatory": true,
+          "sp": 45,
+          "fans": 30000
+        }
+      }
+    }
+  },
+  "106802": {
+    "growth": {
+      "speed": 10,
+      "power": 10,
+      "wit": 10
+    },
+    "races": {
+      "12": {
+        "name": "Junior Make Debut",
+        "mandatory": true,
+        "sp": 30,
+        "single_stat": 5,
+        "fans": 700
+      },
+      "24": {
+        "name": "Hopeful Stakes",
+        "optional": true,
+        "sp": 45,
+        "fans": 7000
+      },
+      "30": {
+        "name": "March fan objective",
+        "fan_floor": 5000
+      },
+      "31": {
+        "name": "Satsuki Sho",
+        "optional": true,
+        "sp": 45,
+        "fans": 11000
+      },
+      "34": {
+        "name": "Japanese Derby",
+        "optional": true,
+        "sp": 45,
+        "fans": 20000
+      },
+      "42": {
+        "name": "St. Lite Kinen",
+        "mandatory": true,
+        "sp": 35,
+        "single_stat": 8,
+        "fans": 5400
+      },
+      "44": {
+        "name": "Kikuka Sho",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 12000
+      },
+      "48": {
+        "name": "Arima Kinen",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 30000
+      },
+      "54": {
+        "name": "Osaka Hai",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 13500
+      },
+      "56": {
+        "name": "Tenno Sho (Spring)",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 15000
+      },
+      "60": {
+        "name": "Takarazuka Kinen",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 15000
+      },
+      "68": {
+        "name": "Tenno Sho (Autumn)",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 15000
+      },
+      "70": {
+        "name": "Japan Cup",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 30000
+      },
+      "72": {
+        "name": "Arima Kinen",
+        "mandatory": true,
+        "sp": 45,
+        "fans": 30000
+      }
+    },
+    "name": "Kitasan Black (New Year)"
+  }
+}
