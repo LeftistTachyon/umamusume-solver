@@ -16,6 +16,7 @@ from grandmasters_reader import (
     FACILITY_THRESHOLDS,
     FRAGMENTS,
     GODDESS_COLORS,
+    GODDESS_NAMES,
     STAT_FIELDS,
     iter_snapshots,
     watch_snapshots,
@@ -30,7 +31,7 @@ TARGETS = dict(zip(STATS, (1500, 800, 1200, 600, 1100), strict=True))
 REST = ((975, 70, False), (2226, 50, False), (492, 30, False), (140, 30, True))
 # Kamigame's 100-outing sample, summarized by Uma Musume Hub.
 RECREATION = ((40, 0, 2), (46, 10, 1), (13, 20, 1), (1, 30, 1))
-INSIGHT_TRAIN = (0, 0.05, 0.08, 0.11, 0.13, 0.15)
+INSIGHT_TRAIN = (0, 5, 8, 11, 13, 15)
 RED_DISCOUNT = (0, 0.10, 0.15, 0.18, 0.20, 0.23)
 # Each row is the level-1 through level-5 base; final row is red Wisdom.
 # Values checked against the Grandmasters table and umaSim GmStore data.
@@ -77,6 +78,13 @@ SECONDARY = {
     "wit": ("speed",),
 }
 YEAR_END = {24: (1, 10, 50), 48: (2, 15, 60), 72: (3, 20, 70)}
+PURE_PASSION = 102
+OUTING_HINTS = {
+    9040: ((200362, 1), (201592, 1)),
+    9041: ((200682, 1), (200992, 1)),
+    9042: ((200742, 1), (201702, 1)),
+    5: ((202551, 3),),
+}
 
 
 @dataclass(frozen=True)
@@ -101,6 +109,8 @@ class State:
     outing_used: frozenset = frozenset()
     dead_chains: frozenset = frozenset()
     fan_shortfall: int = 0
+    learned_skill_count: int = 0
+    passion_turns: int = 0
 
 
 @dataclass(frozen=True)
@@ -215,18 +225,21 @@ def initial_state(snapshot, rng):
             snapshot["facility_progress"].get(name, {"level": 1, "next_level_at": 12}),
         )
     )
-    used = frozenset(
+    used = {
         row["group_member_id"]
         for row in snapshot["recreation"]["supports"]
         if row.get("group_member_id") and (row.get("story_step") or 0) > 0
-    )
+    }
+    followups = snapshot["recreation"].get("followup_reward_reference") or {}
+    used.update(range(4, 4 + clamp(followups.get("story_step") or 0, 0, 2)))
     hints = tuple(
         sorted(
-            (row["skill_id"], row.get("level", 1))
+            (hint_id(row), row.get("level", 1))
             for row in snapshot["skill_hints"] or []
-            if "skill_id" in row
+            if "skill_id" in row or (row.get("rarity") in (1, 2) and "group_id" in row)
         )
     )
+    conditions = frozenset(snapshot["condition_ids"] or [])
     return State(
         snapshot["turn"],
         tuple(snapshot["stats"][k] for k in STATS),
@@ -242,10 +255,25 @@ def initial_state(snapshot, rng):
         levels,
         ready,
         active,
-        frozenset(snapshot["condition_ids"] or []),
+        conditions,
         hints,
-        used,
+        frozenset(used),
+        learned_skill_count=len(snapshot.get("skills") or []),
+        # The snapshot shows that Passion is active, but gives no remaining duration.
+        passion_turns=int(PURE_PASSION in conditions),
     )
+
+
+def hint_id(row):
+    if "skill_id" in row:
+        return row["skill_id"]
+    return row["group_id"] * 10 + (1 if row["rarity"] == 2 else 2)
+
+
+def card_effects(row, catalog):
+    card = catalog.get(str(row["support_card_id"]), {})
+    by_limit_break = card.get("by_limit_break", {})
+    return {**card, **by_limit_break.get(str(row.get("limit_break_count")), {})}
 
 
 def make_model(snapshot, config):
@@ -267,7 +295,15 @@ def make_model(snapshot, config):
         for x in (*weights.values(), sp_weight, surplus_weight, hint_weight)
     ):
         raise ValueError("utility weights must be finite and nonnegative")
-    cards = tuple(card_catalog.get(str(i), {}) for i in card_ids)
+    cards = tuple(card_effects(row, card_catalog) for row in rows)
+    outings = [
+        x
+        for x in snapshot["recreation"]["supports"]
+        if x["outing_flag"] and x["reward_reference"]
+    ]
+    followups = snapshot["recreation"].get("followup_reward_reference")
+    if followups and followups.get("outing_flag"):
+        outings.extend(followups["events"])
     return Model(
         cards,
         tuple(row["position"] for row in rows),
@@ -276,11 +312,7 @@ def make_model(snapshot, config):
         targets,
         weights,
         {int(k): v for k, v in config.get("races", trainee.get("races", {})).items()},
-        tuple(
-            x
-            for x in snapshot["recreation"]["supports"]
-            if x["outing_flag"] and x["reward_reference"]
-        ),
+        tuple(outings),
         config.get("race_bonus", sum(card.get("race_bonus", 0) for card in cards)),
         sp_weight,
         surplus_weight,
@@ -362,6 +394,7 @@ def apply(s, action, outcome, model, rng):
     hints = dict(s.hints)
     dead_chains = s.dead_chains
     conditions = set(s.conditions)
+    passion_turns = max(0, s.passion_turns - action.turn_cost)
     for slot, value in outcome.bonds:
         if 1 <= slot <= len(bonds):
             bonds[slot - 1] = clamp(bonds[slot - 1] + value, 0, 100)
@@ -380,6 +413,8 @@ def apply(s, action, outcome, model, rng):
             conditions.difference_update(("night_owl", "practice_poor"))
         elif kind == "condition":
             conditions.add(effect["name"])
+        elif kind == "pure_passion":
+            passion_turns = 3
     pieces, crystals, ready = s.fragments, s.crystals, s.ready
     if outcome.facility and not camp(s.turn):
         points[STATS.index(outcome.facility)] += 2
@@ -445,6 +480,7 @@ def apply(s, action, outcome, model, rng):
         hints=tuple(sorted(hints.items())),
         dead_chains=dead_chains,
         outing_used=s.outing_used | ({outcome.outing} if outcome.outing else set()),
+        passion_turns=passion_turns,
     )
 
 
@@ -514,28 +550,40 @@ def race(s, model, offer):
 
 def outing_actions(s, model, offer):
     for row in model.outings:
-        member = row.get("group_member_id")
-        if not member or member in s.outing_used:
+        outing = row.get("outing_number") or row.get("group_member_id")
+        if not outing or outing in s.outing_used:
             continue
-        ref = row["reward_reference"]
-        gains = ref["deltas"].copy()
-        bond = gains.pop("bond", 0)
-        effects = (
-            ({"kind": "cure_negative"},) if ref.get("cures_negative_conditions") else ()
-        )
-        yield Action(
-            row["group_member_name"] or f"Support outing #{member}",
-            (
-                Outcome(
-                    1,
-                    gains,
-                    offer,
-                    ((row["support_slot"], bond),),
-                    effects=effects,
-                    outing=member,
+        if outing == 4 and not GODDESS_NAMES.keys() <= s.outing_used:
+            continue
+        if outing == 5 and 4 not in s.outing_used:
+            continue
+        ref = row.get("reward_reference", row)
+        effects = [
+            {"kind": "skill_hint", "skill_id": skill, "levels": level}
+            for skill, level in OUTING_HINTS.get(outing, ())
+        ]
+        if ref.get("cures_negative_conditions"):
+            effects.append({"kind": "cure_negative"})
+        if ref.get("condition") == "Pure Passion":
+            effects.append({"kind": "pure_passion"})
+        choices = ref.get("choices")
+        label = row.get("group_member_name") or ref["event"]
+        for index, delta in enumerate(choices or (ref.get("deltas"),), 1):
+            gains = delta.copy()
+            bond = gains.pop("bond", 0)
+            yield Action(
+                f"{label} (choice {index})" if choices else label,
+                (
+                    Outcome(
+                        1,
+                        gains,
+                        offer,
+                        ((row["support_slot"], bond),),
+                        effects=tuple(effects),
+                        outing=outing,
+                    ),
                 ),
-            ),
-        )
+            )
 
 
 def support_bonds(slots, hinted=()):
@@ -552,13 +600,12 @@ def half_gain(value, gain):
 def base_training(s, model, name, members):
     index = STATS.index(name)
     level = 5 if camp(s.turn) else 1 + s.facility[index] // 12
-    if s.active == "red":
-        level = 6
-    main, *other, energy = BASE[name][level - 1]
+    base_level = 6 if s.active == "red" else level
+    main, *other, energy = BASE[name][base_level - 1]
     base = dict(zip((name, *SECONDARY[name]), (main, *other), strict=True))
     base["skill_points"] = 5
     flat = dict.fromkeys(TRACKS, 0)
-    train_effect = sum(INSIGHT_TRAIN[i] for i in s.levels) * 100
+    train_effect = 0
     mood_effect = 0
     friendship = 1.0
     rainbow = False
@@ -568,9 +615,9 @@ def base_training(s, model, name, members):
         for key, val in card.get("flat", {}).items():
             flat[key] += val
         max_bond = s.bonds[slot - 1] == 100
-        train_effect += card.get("training", 0) + card.get("level_training", 0) * min(
-            level, 5
-        )
+        train_effect += card.get("training", 0) + card.get("level_training", 0) * level
+        # Without a skill-effect catalog, learned skills proxy for speed skills.
+        train_effect += card.get("speed_skill_training", 0) * min(5, s.learned_skill_count)
         mood_effect += card.get("mood", 0) + (
             card.get("max_bond_mood", 0) if max_bond else 0
         )
@@ -579,12 +626,14 @@ def base_training(s, model, name, members):
         joins_friendship = (
             s.active == "yellow"
             and (not card.get("friend", False) or card.get("group", False))
+            or card.get("group", False) and s.passion_turns > 0
             or s.bonds[slot - 1] >= 80
             and card.get("type") == name
         )
         if joins_friendship:
             rainbow = True
             friendship *= 1 + card.get("friendship", 0) / 100
+            friendship *= 1 + card.get("unique_friendship", 0) / 100
             if max_bond:
                 friendship *= 1 + card.get("max_bond_friendship", 0) / 100
             if name == "wit":
@@ -596,20 +645,18 @@ def base_training(s, model, name, members):
         tree_bonus[FRAGMENTS[piece][1]] += value
     mood = 1 + 0.10 * (s.mood - 3) * (1 + mood_effect / 100)
     common = friendship * mood * (1 + train_effect / 100) * (1 + 0.05 * len(members))
-    gains = {
-        key: min(
-            100,
-            int(
-                (amount + flat[key] + tree_bonus[key])
-                * common
-                * (1 + model.growth.get(key, 0) / 100)
-            ),
-        )
-        for key, amount in base.items()
-    }
-    for index, key in enumerate(STATS):
-        if key in gains:
-            gains[key] = half_gain(s.stats[index], gains[key])
+    insight = sum(INSIGHT_TRAIN[i] for i in s.levels)
+    gains = {}
+    for key, amount in base.items():
+        raw = (amount + flat[key]) * common * (1 + model.growth.get(key, 0) / 100)
+        standard = min(100, math.floor(raw + 1e-9))
+        scenario = tree_bonus[key] + (standard + tree_bonus[key]) * insight // 100
+        if key in STATS:
+            # The export rounds the home and scenario gains independently.
+            current = s.stats[STATS.index(key)]
+            standard = half_gain(current, standard)
+            scenario = half_gain(current + standard, scenario)
+        gains[key] = standard + scenario
     if energy < 0:
         energy = math.ceil(energy * (1 - RED_DISCOUNT[s.levels[0]]))
     gains["energy"] = energy
@@ -767,7 +814,7 @@ def root_actions(snapshot, s, model):
             offer = () if now.active else fragment_ids(move["decoded_fragments"])
             if kind == "training" and move["success_delta"] is not None:
                 delta, risk = move["success_delta"], move["failure_probability"]
-                if color in ("red", "yellow"):
+                if color is not None:
                     indices = tuple(
                         i
                         for i, slot in enumerate(model.slots)

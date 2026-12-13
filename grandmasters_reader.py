@@ -201,12 +201,35 @@ def _recreation_options(actions, card_ids, partner_state):
         move["kind"] == "recreation" and move["available"] for move in actions
     )
     supports = []
+    followups = None
     for row in partner_state or []:
         slot = row["training_partner_id"]
         if slot not in card_ids:
             continue
         card_id = card_ids[slot]
         group = row.get("group_outing_info_array") or []
+        if card_id == 30137:
+            step = row.get("story_step") or 0
+            completed = {
+                target.get("chara_id") for target in group if target.get("story_step")
+            }
+            followups = {
+                "support_card_id": card_id,
+                "support_level": 50,
+                "support_slot": slot,
+                "source": OUTING_SOURCE,
+                "story_step": step,
+                "outing_flag": bool(row.get("is_outing")),
+                "available": (
+                    menu_available
+                    and bool(row.get("is_outing"))
+                    and GODDESS_NAMES.keys() <= completed
+                    and 0 <= step < len(PROGENITOR_FOLLOWUPS)
+                ),
+                "events": [
+                    {**event, "support_slot": slot} for event in PROGENITOR_FOLLOWUPS
+                ],
+            }
         for target in group or [row]:
             member = target.get("chara_id") if group else None
             reference = PROGENITOR_OUTINGS.get(member) if card_id == 30137 else None
@@ -229,16 +252,7 @@ def _recreation_options(actions, card_ids, partner_state):
         "menu_available": menu_available,
         "trainee": {"observable_outcome": None},
         "supports": supports,
-        "followup_reward_reference": (
-            {
-                "support_card_id": 30137,
-                "support_level": 50,
-                "source": OUTING_SOURCE,
-                "events": list(PROGENITOR_FOLLOWUPS),
-            }
-            if 30137 in card_ids.values()
-            else None
-        ),
+        "followup_reward_reference": followups,
     }
 
 
@@ -1017,7 +1031,12 @@ def _show_recreation(recreation, card_names):
         return
     print("\nRecreation")
     print("  Trainee  Random outcome, no exact reward in snapshot")
-    unlocked = [option for option in recreation["supports"] if option["outing_flag"]]
+    unlocked = [
+        option
+        for option in recreation["supports"]
+        if option["outing_flag"]
+        and not (option["group_member_id"] and option["story_step"])
+    ]
     for option in unlocked:
         card_id = option["support_card_id"]
         card = card_names.get(card_id, f"Card #{card_id}")
@@ -1037,8 +1056,28 @@ def _show_recreation(recreation, card_names):
         print(
             f'  {name}  |  Lv {reward["support_level"]} reference  |  {", ".join(parts)}'
         )
-    if not unlocked and recreation["supports"]:
-        print("  No individual support outing flagged")
+    followups = recreation.get("followup_reward_reference")
+    if followups and followups.get("available"):
+        event = followups["events"][followups["story_step"]]
+        print(
+            f'  Progenitors and Guides outing {event["outing_number"]}  |  {event["event"]}'
+        )
+        choices = event.get("choices")
+        for index, delta in enumerate(choices or (event.get("deltas"),), 1):
+            parts = [
+                f"{DISPLAY_STATS.get(key, key.replace('_', ' ').title())} {value:+d}"
+                for key, value in delta.items()
+            ]
+            parts.extend(
+                f"{name} hint +{level}"
+                for name, level in event.get("hints", {}).items()
+            )
+            if event.get("condition"):
+                parts.append(event["condition"])
+            choice = f"Choice {index}  |  " if choices else ""
+            print(f'    {choice}{", ".join(parts)}')
+    elif not unlocked and recreation["supports"]:
+        print("  No modeled support outing available")
 
 
 def _show_facilities(progress):
