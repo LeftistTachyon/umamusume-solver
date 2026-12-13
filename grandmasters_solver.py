@@ -25,7 +25,8 @@ from grandmasters_reader import (
 STATS = tuple(STAT_FIELDS)
 TRACKS = (*STATS, "skill_points")
 COLORS = ("red", "blue", "yellow")
-FINISH = 78  # terminal boundary after the 77th training-calendar turn
+FINALE = 78
+FINISH = FINALE + 1
 TARGETS = dict(zip(STATS, (1500, 800, 1200, 600, 1100), strict=True))
 # GameWith's published sample, including the separate Night Owl outcome.
 REST = ((975, 70, False), (2226, 50, False), (492, 30, False), (140, 30, True))
@@ -78,6 +79,8 @@ SECONDARY = {
     "wit": ("speed",),
 }
 YEAR_END = {24: (1, 10, 50), 48: (2, 15, 60), 72: (3, 20, 70)}
+FINALE_REWARD = (20, 80)
+RACE_CHECKPOINTS = (*YEAR_END, FINALE)
 PURE_PASSION = 102
 OUTING_HINTS = {
     9040: ((200362, 1), (201592, 1)),
@@ -442,12 +445,12 @@ def apply(s, action, outcome, model, rng):
             for _ in range(year):
                 key = rng.choice(STATS)
                 gains[key] += int(10 * ratio)
-    if action.turn_cost and s.turn == FINISH - 1:
-        ratio = (1 + model.race_bonus / 100) * (1.35 if s.active == "red" else 1)
-        for key in STATS:
-            gains[key] = gains.get(key, 0) + int(20 * ratio)
-        gains["skill_points"] = gains.get("skill_points", 0) + int(80 * ratio)
-
+    if action.turn_cost and s.turn == FINALE - 1 and max(s.levels) >= 4:
+        # Those Who Ran Before, choosing a Goddess with Insight level 4 or 5.
+        for key, value in zip(STATS, s.stats, strict=True):
+            prior = gains.get(key, 0)
+            gains[key] = prior + half_gain(value + prior, 10)
+        gains["skill_points"] = gains.get("skill_points", 0) + 40
     if action.turn_cost and ("night_owl" in s.conditions) and rng.random() < 0.25:
         gains["energy"] = gains.get("energy", 0) - 10
         if rng.random() < 0.23:
@@ -523,9 +526,17 @@ def training(name, delta, risk, offer, bonds):
 
 
 def race(s, model, offer):
+    ratio = (1 + model.race_bonus / 100) * (1.35 if s.active == "red" else 1)
+    if s.turn == FINALE:
+        base_stat, sp = FINALE_REWARD
+        gains = {
+            key: half_gain(value, int(base_stat * ratio))
+            for key, value in zip(STATS, s.stats, strict=True)
+        }
+        gains["skill_points"] = int(sp * ratio)
+        return Action("Grandmasters", (Outcome(1, gains),))
     spec = model.races.get(s.turn, {})
     label = spec.get("name", "Race (generic win)")
-    ratio = (1 + model.race_bonus / 100) * (1.35 if s.active == "red" else 1)
     # The optional-race stat allocation is a uniform uncertainty model.
     all_stats = spec.get("all_stats", 0)
     single = spec.get("single_stat", 10)
@@ -683,6 +694,13 @@ def draw_offer(s, rng, facility=None, double=0):
 
 
 def sampled_board(s, model, rng):
+    if s.turn == FINALE:
+        actions = [race(s, model, ())]
+        if s.ready:
+            actions.extend(
+                with_activation((race(activate(s, s.ready), model, ()),), s.ready)
+            )
+        return actions
     # 100 each, 50 absent, and specialty priority modifies the preferred weight.
     placements = {name: [] for name in STATS}
     for idx, card in enumerate(model.cards):
@@ -900,11 +918,13 @@ def continuation(s, model):
 
 
 @lru_cache(maxsize=65536)
-def red_readiness(turns, colors, ready=None):
+def red_readiness(turns, colors, ready=None, forced_races=0):
     """Approximate best chance of having Red ready on the checkpoint turn.
 
     The proxy board offers two single-fragment moves and one double, with
     independent uniform offer colors. A double contains identical fragments.
+    A scheduled objective race offers one double. Each bit in forced_races
+    marks a race-only turn, with the current turn in the lowest bit.
     This small DP supplies a policy heuristic, not the rollout probabilities.
     """
     if ready == "red":
@@ -912,29 +932,31 @@ def red_readiness(turns, colors, ready=None):
     if turns == 0:
         return 0.0
     if ready:
-        return red_readiness(turns - 1, ())
+        return red_readiness(turns - 1, (), forced_races=forced_races >> 1)
     if len(colors) == 8 or turns * 2 < 8 - len(colors):
         return 0.0
 
     def after_offer(color, count):
         next_colors = colors + (color,) * min(count, 8 - len(colors))
         if len(next_colors) < 8:
-            return red_readiness(turns - 1, next_colors)
+            return red_readiness(turns - 1, next_colors, forced_races=forced_races >> 1)
         possible = wisdom_candidates(next_colors)
         if possible == ("red",):
             return 1.0
-        retry = red_readiness(turns - 1, (), "other")
+        retry = red_readiness(turns - 1, (), "other", forced_races >> 1)
         return (1 + retry) / 2 if "red" in possible else retry
 
-    singles = [after_offer(color, 1) for color in COLORS]
     doubles = [after_offer(color, 2) for color in COLORS]
+    if forced_races & 1:
+        return sum(doubles) / 3
+    singles = [after_offer(color, 1) for color in COLORS]
     return sum(max(a, b, c) for a in singles for b in singles for c in doubles) / 27
 
 
-def year_end_guidance(s, model, checkpoint):
+def race_guidance(s, model, checkpoint, forced_races):
     if s.turn > checkpoint:
         return 0.0
-    _, base_stat, sp = YEAR_END[checkpoint]
+    base_stat, sp = FINALE_REWARD if checkpoint == FINALE else YEAR_END[checkpoint][1:]
     # Approximate the utility of the race bonus, excluding insight-level awards.
     stat_weight = sum(
         model.weights[key] * (1 if value < model.targets[key] else model.surplus_weight)
@@ -947,20 +969,28 @@ def year_end_guidance(s, model, checkpoint):
     )
     turns = checkpoint - s.turn
     if s.active:
-        chance = float(s.active == "red") if not turns else red_readiness(turns - 1, ())
+        chance = (
+            float(s.active == "red")
+            if not turns
+            else red_readiness(turns - 1, (), forced_races=forced_races >> 1)
+        )
     else:
-        chance = red_readiness(turns, tuple(map(fragment_color, s.fragments)), s.ready)
+        chance = red_readiness(
+            turns, tuple(map(fragment_color, s.fragments)), s.ready, forced_races
+        )
     return bonus * chance
 
 
-def expected_one(s, action, model, seed, checkpoint=None):
+def expected_one(s, action, model, seed, checkpoint=None, forced_races=0):
     total = 0.0
     for outcome in action.outcomes:
         if outcome.weight:
             next_state = apply(s, action, outcome, model, random.Random(seed))
             score = continuation(next_state, model)
             if checkpoint is not None:
-                score += year_end_guidance(next_state, model, checkpoint)
+                score += race_guidance(
+                    next_state, model, checkpoint, forced_races >> action.turn_cost
+                )
             total += outcome.weight * score
     return total
 
@@ -983,13 +1013,19 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=Fa
             "rankings": [],
         }
     checkpoint = (
-        next((turn for turn in YEAR_END if turn >= start.turn), None)
+        next((turn for turn in RACE_CHECKPOINTS if turn >= start.turn), None)
         if through_year_end
         else None
     )
     end = (
         checkpoint + 1 if checkpoint is not None else min(FINISH, start.turn + horizon)
     )
+    forced_races = 0
+    if checkpoint is not None:
+        for turn in range(start.turn, checkpoint):
+            if model.races.get(turn, {}).get("mandatory"):
+                forced_races |= 1 << (turn - start.turn)
+    year_end = checkpoint in YEAR_END
     seeds = random.Random(seed).sample(range(2**32), samples)
     outcomes = []
     for index, action in enumerate(actions):
@@ -1017,7 +1053,8 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=Fa
                 choice = max(
                     board,
                     key=lambda a: expected_one(
-                        state, a, model, step_seed + 17, checkpoint
+                        state, a, model, step_seed + 17, checkpoint,
+                        forced_races >> (state.turn - start.turn),
                     ),
                 )
                 if checkpoint is not None and state.turn < checkpoint:
@@ -1032,9 +1069,14 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=Fa
         race_metrics = {}
         if checkpoint is not None:
             race_metrics = {
-                "red_at_year_end_rate": red_at_race / samples,
-                "mean_absorptions_before_year_end": statistics.mean(absorptions),
+                "red_at_race_rate": red_at_race / samples,
+                "mean_absorptions_before_race": statistics.mean(absorptions),
             }
+            if year_end:
+                race_metrics["red_at_year_end_rate"] = race_metrics["red_at_race_rate"]
+                race_metrics["mean_absorptions_before_year_end"] = race_metrics[
+                    "mean_absorptions_before_race"
+                ]
         outcomes.append((action, scores, states, race_metrics))
     outcomes.sort(key=lambda row: statistics.mean(row[1]), reverse=True)
     best_scores = outcomes[0][1]
@@ -1045,7 +1087,8 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=Fa
         "seed": seed,
         "horizon": end - start.turn,
         "last_simulated_turn": end - 1,
-        "year_end_checkpoint": checkpoint,
+        "race_checkpoint": checkpoint,
+        "year_end_checkpoint": checkpoint if year_end else None,
         "targets": model.targets,
         "unknown_card_ids": model.unknown_cards,
         "warnings": [
@@ -1115,7 +1158,7 @@ def main(argv=None):
     parser.add_argument(
         "--through-year-end",
         action="store_true",
-        help="plan through the next year-end race, with Wisdom timing guidance",
+        help="plan through the next scenario race, with Wisdom timing guidance",
     )
     parser.add_argument("--samples", type=int, default=96)
     parser.add_argument("--seed", type=int, default=1)
@@ -1183,7 +1226,7 @@ def main(argv=None):
                         print(
                             f'Cards using neutral support data {result["unknown_card_ids"]}'
                         )
-                    checkpoint = result["year_end_checkpoint"]
+                    checkpoint = result["race_checkpoint"]
                     race_columns = (
                         f' {"Red @ race":>10} {"Absorbs before":>14}'
                         if checkpoint is not None
@@ -1195,8 +1238,8 @@ def main(argv=None):
                     )
                     for row in result["rankings"]:
                         race_columns = (
-                            f' {row["red_at_year_end_rate"]:>10.1%}'
-                            f' {row["mean_absorptions_before_year_end"]:>14.2f}'
+                            f' {row["red_at_race_rate"]:>10.1%}'
+                            f' {row["mean_absorptions_before_race"]:>14.2f}'
                             if checkpoint is not None
                             else ""
                         )
