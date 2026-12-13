@@ -17,6 +17,8 @@ from grandmasters_reader import (
     FRAGMENTS,
     GODDESS_COLORS,
     GODDESS_NAMES,
+    PROGENITOR_FOLLOWUPS,
+    PROGENITOR_OUTINGS,
     STAT_FIELDS,
     iter_snapshots,
     watch_snapshots,
@@ -34,6 +36,7 @@ REST = ((975, 70, False), (2226, 50, False), (492, 30, False), (140, 30, True))
 RECREATION = ((40, 0, 2), (46, 10, 1), (13, 20, 1), (1, 30, 1))
 INSIGHT_TRAIN = (0, 5, 8, 11, 13, 15)
 RED_DISCOUNT = (0, 0.10, 0.15, 0.18, 0.20, 0.23)
+BLUE_EVENT_BONUS = (0, 0.20, 0.25, 0.30, 0.33, 0.35)
 # Each row is the level-1 through level-5 base; final row is red Wisdom.
 # Values checked against the Grandmasters table and umaSim GmStore data.
 BASE = {
@@ -83,6 +86,7 @@ JUNIOR_END = min(YEAR_END)
 FINALE_REWARD = (20, 80)
 RACE_CHECKPOINTS = (*YEAR_END, FINALE)
 PURE_PASSION = 102
+PROGENITORS = 30137
 OUTING_HINTS = {
     9040: ((200362, 1), (201592, 1)),
     9041: ((200682, 1), (200992, 1)),
@@ -115,6 +119,7 @@ class State:
     fan_shortfall: int = 0
     learned_skill_count: int = 0
     passion_turns: int = 0
+    group_outings_unlocked: bool = False
 
 
 @dataclass(frozen=True)
@@ -157,6 +162,11 @@ class Model:
     junior_bond_weight: float
     junior_red_weight: float
     junior_extra_turns: int
+    progenitors_slot: int | None
+    progenitors_unlock_bond: int
+    progenitors_unlock_chance: float
+    progenitors_fragment_chance: float
+    progenitors_passion_chance: float
 
 
 def clamp(value, low, high):
@@ -268,6 +278,7 @@ def initial_state(snapshot, rng):
         learned_skill_count=len(snapshot.get("skills") or []),
         # The snapshot shows that Passion is active, but gives no remaining duration.
         passion_turns=int(PURE_PASSION in conditions),
+        group_outings_unlocked=bool(followups.get("outing_flag") or used),
     )
 
 
@@ -300,10 +311,18 @@ def make_model(snapshot, config):
     junior_bond_weight = config.get("junior_bond_weight", 0.65)
     junior_red_weight = config.get("junior_red_weight", 0.25)
     junior_extra_turns = config.get("junior_extra_turns", 8)
+    unlock_bond = config.get("progenitors_unlock_bond", 60)
+    unlock_chance = config.get("progenitors_unlock_chance", 0.25)
+    fragment_chance = config.get("progenitors_fragment_chance", 0.40)
+    passion_chance = config.get("progenitors_passion_chance", 0.25)
     if any(
         not math.isfinite(x) or x < 0
         for x in (
-            *weights.values(), sp_weight, surplus_weight, hint_weight, junior_bond_weight
+            *weights.values(),
+            sp_weight,
+            surplus_weight,
+            hint_weight,
+            junior_bond_weight,
         )
     ):
         raise ValueError("utility weights must be finite and nonnegative")
@@ -311,15 +330,38 @@ def make_model(snapshot, config):
         raise ValueError("junior_red_weight must be between 0 and 1")
     if type(junior_extra_turns) is not int or not 0 <= junior_extra_turns < JUNIOR_END:
         raise ValueError("junior_extra_turns must be an integer between 0 and 23")
+    if type(unlock_bond) is not int or not 0 <= unlock_bond <= 100:
+        raise ValueError("progenitors_unlock_bond must be an integer between 0 and 100")
+    if any(
+        not 0 <= chance <= 1
+        for chance in (unlock_chance, fragment_chance, passion_chance)
+    ):
+        raise ValueError("Progenitors event chances must be between 0 and 1")
     cards = tuple(card_effects(row, card_catalog) for row in rows)
     outings = [
         x
         for x in snapshot["recreation"]["supports"]
-        if x["outing_flag"] and x["reward_reference"]
+        if x["support_card_id"] != PROGENITORS
+        and x["outing_flag"]
+        and x["reward_reference"]
     ]
-    followups = snapshot["recreation"].get("followup_reward_reference")
-    if followups and followups.get("outing_flag"):
-        outings.extend(followups["events"])
+    progenitors_slot = next(
+        (row["position"] for row in rows if row["support_card_id"] == PROGENITORS), None
+    )
+    if progenitors_slot is not None:
+        outings.extend(
+            {
+                "support_slot": progenitors_slot,
+                "group_member_id": member,
+                "group_member_name": GODDESS_NAMES[member],
+                "reward_reference": ref,
+            }
+            for member, ref in PROGENITOR_OUTINGS.items()
+        )
+        outings.extend(
+            {**event, "support_slot": progenitors_slot}
+            for event in PROGENITOR_FOLLOWUPS
+        )
     return Model(
         cards,
         tuple(row["position"] for row in rows),
@@ -340,6 +382,11 @@ def make_model(snapshot, config):
         junior_bond_weight,
         junior_red_weight,
         junior_extra_turns,
+        progenitors_slot,
+        unlock_bond,
+        unlock_chance,
+        fragment_chance,
+        passion_chance,
     )
 
 
@@ -577,6 +624,11 @@ def race(s, model, offer):
 
 def outing_actions(s, model, offer):
     for row in model.outings:
+        if (
+            row["support_slot"] == model.progenitors_slot
+            and not s.group_outings_unlocked
+        ):
+            continue
         outing = row.get("outing_number") or row.get("group_member_id")
         if not outing or outing in s.outing_used:
             continue
@@ -644,7 +696,9 @@ def base_training(s, model, name, members):
         max_bond = s.bonds[slot - 1] == 100
         train_effect += card.get("training", 0) + card.get("level_training", 0) * level
         # Without a skill-effect catalog, learned skills proxy for speed skills.
-        train_effect += card.get("speed_skill_training", 0) * min(5, s.learned_skill_count)
+        train_effect += card.get("speed_skill_training", 0) * min(
+            5, s.learned_skill_count
+        )
         mood_effect += card.get("mood", 0) + (
             card.get("max_bond_mood", 0) if max_bond else 0
         )
@@ -653,7 +707,8 @@ def base_training(s, model, name, members):
         joins_friendship = (
             s.active == "yellow"
             and (not card.get("friend", False) or card.get("group", False))
-            or card.get("group", False) and s.passion_turns > 0
+            or card.get("group", False)
+            and s.passion_turns > 0
             or s.bonds[slot - 1] >= 80
             and card.get("type") == name
         )
@@ -933,13 +988,32 @@ def continuation(s, model):
         utility(s, model)
         + bond_value
         + (energy_value + 2 * (s.mood - 3) + fragment_value) * min(remaining / 3, 1)
-        + (sum(s.levels) * 3 + sum(s.facility) * 0.10) * min(remaining / 12, 1)
+        + wisdom_and_outing_value(s, model, remaining)
+        + sum(s.facility) * 0.10 * min(remaining / 12, 1)
         + (
             model.practice_perfect_tail_value * remaining / 77
             if 10 in s.conditions
             else 0
         )
     )
+
+
+def wisdom_and_outing_value(s, model, remaining):
+    # Residual value for the quick policy, in utility per forecast training.
+    training_turns = min(remaining, 24) * 0.60
+    insight = sum(INSIGHT_TRAIN[level] for level in s.levels)
+    red = RED_DISCOUNT[s.levels[0]]
+    value = training_turns * (0.22 * insight + 5.6 * red)
+    if model.progenitors_slot is not None:
+        bond = s.bonds[model.progenitors_slot - 1]
+        progress = (
+            model.progenitors_unlock_bond
+            if s.group_outings_unlocked
+            else min(bond, model.progenitors_unlock_bond)
+        )
+        unlocked = 8 if s.group_outings_unlocked else 0
+        value += (0.85 * progress + unlocked) * min(remaining / 24, 1)
+    return value
 
 
 @lru_cache(maxsize=65536)
@@ -1012,6 +1086,11 @@ def expected_one(s, action, model, seed, checkpoint=None, forced_races=0):
         if outcome.weight:
             next_state = apply(s, action, outcome, model, random.Random(seed))
             score = continuation(next_state, model)
+            if trained_with_progenitors(outcome, model):
+                # The fast policy uses a small event premium. The rollout itself
+                # samples the event and chooses a color if it occurs.
+                if s.turn >= 3:
+                    score += fragment_event_chance(s, model) * 2
             if checkpoint is not None:
                 score += race_guidance(
                     next_state, model, checkpoint, forced_races >> action.turn_cost
@@ -1020,11 +1099,151 @@ def expected_one(s, action, model, seed, checkpoint=None, forced_races=0):
     return total
 
 
+def trained_with_progenitors(outcome, model):
+    return (
+        outcome.facility is not None
+        and model.progenitors_slot is not None
+        and any(partner == model.progenitors_slot for partner, _ in outcome.bonds)
+    )
+
+
+def fragment_event_chance(s, model):
+    if s.passion_turns:
+        return 1.0
+    return min(
+        1.0, model.progenitors_fragment_chance * (1 + BLUE_EVENT_BONUS[s.levels[1]])
+    )
+
+
+def play_turn(s, action, model, rng, checkpoint, forced_races):
+    """Resolve a command, then its possible Progenitors after-training event."""
+    outcome = draw_outcome(action, rng)
+    after = apply(s, action, outcome, model, rng)
+    slot = model.progenitors_slot
+    if not trained_with_progenitors(outcome, model):
+        return after
+
+    if (
+        not s.group_outings_unlocked
+        and after.bonds[slot - 1] >= model.progenitors_unlock_bond
+        and rng.random() < model.progenitors_unlock_chance
+    ):
+        gains = {
+            stat: half_gain(value, 6)
+            for stat, value in zip(STATS, after.stats, strict=True)
+        }
+        gains["skill_points"] = 12
+        unlock = Outcome(1, gains, bonds=((slot, 5),))
+        action = Action("Goddess See, Goddess Do", (unlock,), turn_cost=0)
+        unlocked = apply(after, action, unlock, model, rng)
+        return replace(unlocked, group_outings_unlocked=True, passion_turns=3)
+
+    if s.turn < 3 or rng.random() >= fragment_event_chance(
+        activate(s, action.absorb), model
+    ):
+        return after
+    has_room = not (s.active or action.absorb or len(after.fragments) == 8)
+    refresh_passion = (
+        after.group_outings_unlocked
+        and not s.passion_turns
+        and rng.random() < model.progenitors_passion_chance
+    )
+    if refresh_passion:
+        after = replace(after, passion_turns=3)
+    return choose_progenitors_fragment(
+        after, model, rng, has_room, checkpoint, forced_races >> 1
+    )
+
+
+def choose_progenitors_fragment(after, model, rng, has_room, checkpoint, forced_races):
+    """Choose among the event's colors, averaging a possible Wisdom tie."""
+    kind = rng.randrange(len(TRACKS))
+    seed = rng.getrandbits(32)
+    side_gains = (("skill_points", 4), ("speed", 4), ("stamina", 4))
+    candidates = []
+    for color, (key, amount) in enumerate(side_gains):
+        if key in STATS:
+            amount = half_gain(after.stats[STATS.index(key)], amount)
+        gains = {key: amount}
+        if not has_room:
+            gains["skill_points"] = gains.get("skill_points", 0) + 4
+        offer = (1 + 8 * color + kind,) if has_room else ()
+        option = Outcome(1, gains, offer, ((model.progenitors_slot, 5),))
+        state = apply(
+            after,
+            Action("A Change of Pace with the Goddesses", (option,), turn_cost=0),
+            option,
+            model,
+            random.Random(seed),
+        )
+        # The game resolves a color tie after the player picks a fragment.
+        wisdoms = (
+            wisdom_candidates(tuple(map(fragment_color, state.fragments)))
+            if len(after.fragments) == 7 and offer
+            else (state.ready,)
+        )
+        score = 0.0
+        for ready in wisdoms:
+            possible = replace(state, ready=ready)
+            score += continuation(possible, model)
+            if checkpoint is not None:
+                score += race_guidance(possible, model, checkpoint, forced_races)
+        score /= len(wisdoms)
+        candidates.append((score, state))
+    best_score = max(score for score, _ in candidates)
+    return rng.choice([state for score, state in candidates if score == best_score])
+
+
 def draw_outcome(action, rng):
     return rng.choices(action.outcomes, [x.weight for x in action.outcomes])[0]
 
 
-def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=False):
+def forecast_targets(states, targets):
+    shortfalls = [
+        tuple(
+            max(0, targets[key] - value)
+            for key, value in zip(STATS, s.stats, strict=True)
+        )
+        for s in states
+    ]
+    return {
+        "mean_shortfall": dict(
+            zip(STATS, map(statistics.mean, zip(*shortfalls)), strict=True)
+        ),
+        "all_targets_rate": statistics.mean(not any(row) for row in shortfalls),
+    }
+
+
+def rollout_schedule(start, end, model, checkpoint, forecast_finish):
+    """Give each simulated turn its next race and a bitmask of forced race turns."""
+    schedule = {}
+    for turn in range(start, end):
+        race_turn = checkpoint
+        if forecast_finish:
+            # Keep career forecasts affordable. Earlier moves still affect the
+            # tree through their actual simulated transitions.
+            race_turn = next(
+                (race for race in RACE_CHECKPOINTS if 0 <= race - turn <= 8), None
+            )
+        forced = 0
+        if race_turn is not None:
+            for future in range(turn, race_turn):
+                if model.races.get(future, {}).get("mandatory"):
+                    forced |= 1 << (future - turn)
+        schedule[turn] = race_turn, forced
+    return schedule
+
+
+def rank(
+    snapshot,
+    config,
+    *,
+    horizon=4,
+    samples=96,
+    seed=1,
+    through_year_end=False,
+    forecast_finish=False,
+):
     """Rank current actions by Monte Carlo rollout with a board-aware one-step policy."""
     if samples < 2 or horizon < 1:
         raise ValueError("horizon must be positive and samples must be at least 2")
@@ -1039,7 +1258,7 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=Fa
         }
     checkpoint = (
         next((turn for turn in RACE_CHECKPOINTS if turn >= start.turn), None)
-        if through_year_end
+        if through_year_end or forecast_finish
         else None
     )
     end = (
@@ -1047,11 +1266,9 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=Fa
     )
     if checkpoint == JUNIOR_END:
         end += model.junior_extra_turns
-    forced_races = 0
-    if checkpoint is not None:
-        for turn in range(start.turn, checkpoint):
-            if model.races.get(turn, {}).get("mandatory"):
-                forced_races |= 1 << (turn - start.turn)
+    if forecast_finish:
+        end = FINISH
+    schedule = rollout_schedule(start.turn, end, model, checkpoint, forecast_finish)
     year_end = checkpoint in YEAR_END
     seeds = random.Random(seed).sample(range(2**32), samples)
     outcomes = []
@@ -1059,12 +1276,14 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=Fa
         scores = []
         states = []
         absorptions = []
+        first_absorptions = []
         red_at_race = 0
         for trial in seeds:
             # Paired uncertainty for all root actions. Separate RNGs per simulated turn
             # keep different action branches from shifting the next board's random draws.
             state = initial_state(snapshot, random.Random(trial))
             first = root_actions(snapshot, state, model)[index]
+            first_absorption = state.turn if first.absorb else None
             rng = random.Random(trial ^ 0x5EED)
             count = int(
                 checkpoint is not None
@@ -1073,26 +1292,35 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=Fa
             )
             if state.turn == checkpoint and first.turn_cost:
                 red_at_race += (first.absorb or state.active) == "red"
-            state = apply(state, first, draw_outcome(first, rng), model, rng)
+            state = play_turn(state, first, model, rng, *schedule[state.turn])
             while state.turn < end:
                 step_seed = (trial << 8) + state.turn
                 board = sampled_board(state, model, random.Random(step_seed))
+                race_turn, forced = schedule[state.turn]
                 choice = max(
                     board,
                     key=lambda a: expected_one(
-                        state, a, model, step_seed + 17, checkpoint,
-                        forced_races >> (state.turn - start.turn),
+                        state,
+                        a,
+                        model,
+                        step_seed + 17,
+                        race_turn,
+                        forced,
                     ),
                 )
                 if checkpoint is not None and state.turn < checkpoint:
                     count += choice.absorb is not None
                 elif state.turn == checkpoint:
                     red_at_race += (choice.absorb or state.active) == "red"
+                if first_absorption is None and choice.absorb:
+                    first_absorption = state.turn
                 rng = random.Random(step_seed + 29)
-                state = apply(state, choice, draw_outcome(choice, rng), model, rng)
+                state = play_turn(state, choice, model, rng, race_turn, forced)
             scores.append(continuation(state, model))
             states.append(state)
             absorptions.append(count)
+            if first_absorption is not None:
+                first_absorptions.append(first_absorption)
         race_metrics = {}
         if checkpoint is not None:
             race_metrics = {
@@ -1104,9 +1332,19 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=Fa
                 race_metrics["mean_absorptions_before_year_end"] = race_metrics[
                     "mean_absorptions_before_race"
                 ]
+        if forecast_finish:
+            race_metrics.update(
+                mean_first_absorption_turn=(
+                    statistics.mean(first_absorptions) if first_absorptions else None
+                ),
+                absorption_rate=len(first_absorptions) / samples,
+            )
         outcomes.append((action, scores, states, race_metrics))
     outcomes.sort(key=lambda row: statistics.mean(row[1]), reverse=True)
     best_scores = outcomes[0][1]
+    start_score = (
+        utility(start, model) if forecast_finish else continuation(start, model)
+    )
     return {
         "status": "ranked",
         "turn": start.turn,
@@ -1114,6 +1352,7 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=Fa
         "seed": seed,
         "horizon": end - start.turn,
         "last_simulated_turn": end - 1,
+        "forecast_finish": forecast_finish,
         "race_checkpoint": checkpoint,
         "year_end_checkpoint": checkpoint if year_end else None,
         "targets": model.targets,
@@ -1121,12 +1360,13 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=Fa
         "warnings": [
             "Future boards and the cutoff value are approximations.",
             "Unspecified event-branch probabilities are uniform; unmapped effects are unscored.",
-            "Race wins are assumed. Unlisted optional races and future random support events are not modeled.",
+            "Race wins are assumed. Unlisted optional races and most random support events are not modeled.",
+            "Progenitors unlock and ordinary fragment rates are estimates.",
         ],
         "rankings": [
             {
                 "action": action.name,
-                "score": statistics.mean(scores) - continuation(start, model),
+                "score": statistics.mean(scores) - start_score,
                 "behind_best": statistics.mean(
                     a - b for a, b in zip(best_scores, scores)
                 ),
@@ -1149,6 +1389,7 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=Fa
                     for s in states
                 ),
                 **race_metrics,
+                **(forecast_targets(states, model.targets) if forecast_finish else {}),
                 "expected_immediate_gains": {
                     key: sum(o.weight * o.gains.get(key, 0) for o in action.outcomes)
                     for key in sorted({k for o in action.outcomes for k in o.gains})
@@ -1194,6 +1435,11 @@ def main(argv=None):
         "--through-year-end",
         action="store_true",
         help="plan through the next scenario race, with Wisdom timing guidance",
+    )
+    parser.add_argument(
+        "--forecast-finish",
+        action="store_true",
+        help="score sampled careers at the finale and show stat shortfalls",
     )
     parser.add_argument("--samples", type=int, default=96)
     parser.add_argument("--seed", type=int, default=1)
@@ -1245,6 +1491,7 @@ def main(argv=None):
                 samples=args.samples,
                 seed=args.seed,
                 through_year_end=args.through_year_end,
+                forecast_finish=args.forecast_finish,
             )
             if args.json:
                 print(json.dumps({"source": name, **result}), flush=True)
@@ -1269,9 +1516,15 @@ def main(argv=None):
                     )
                     show_friendship = result["turn"] <= 2 * JUNIOR_END
                     friendship_column = f' {"Bond >=80":>10}' if show_friendship else ""
+                    finish_columns = (
+                        f' {"All goals":>10}  Shortfall (Spd/Sta/Pow/Guts/Wit)'
+                        if args.forecast_finish
+                        else ""
+                    )
                     print(
                         f'{"Action":<37} {"Utility":>9} {"Gap":>8} {"Pair SE":>8} '
                         f'{"Mean SP":>9} {"Energy":>8}{friendship_column}{race_columns}'
+                        f"{finish_columns}"
                     )
                     for row in result["rankings"]:
                         race_columns = (
@@ -1285,10 +1538,18 @@ def main(argv=None):
                             if show_friendship
                             else ""
                         )
+                        finish_columns = ""
+                        if args.forecast_finish:
+                            gaps = "/".join(
+                                f'{row["mean_shortfall"][key]:.0f}' for key in STATS
+                            )
+                            finish_columns = (
+                                f' {row["all_targets_rate"]:>10.1%}  {gaps}'
+                            )
                         print(
                             f'{row["action"]:<37} {row["score"]:>9.2f} {row["behind_best"]:>8.2f} '
                             f'{row["paired_se"]:>8.2f} {row["mean_sp"]:>9.1f} {row["mean_energy"]:>8.1f}'
-                            f"{friendship_column}{race_columns}"
+                            f"{friendship_column}{race_columns}{finish_columns}"
                         )
                     sys.stdout.flush()
     except KeyboardInterrupt:
