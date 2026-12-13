@@ -9,6 +9,7 @@ import random
 import statistics
 import sys
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 
 from grandmasters_reader import (
@@ -291,19 +292,19 @@ def make_model(snapshot, config):
     )
 
 
-def wisdom_color(fragments, rng):
-    left, right = (fragment_color(fragments[i]) for i in (0, 4))
+def wisdom_candidates(colors):
+    left, right = colors[0], colors[4]
     if left == right:
-        return left
-    counts = {
-        color: sum(fragment_color(p) == color for p in fragments)
-        for color in (left, right)
-    }
-    return (
-        rng.choice((left, right))
-        if counts[left] == counts[right]
-        else max(counts, key=counts.get)
-    )
+        return (left,)
+    diff = colors.count(left) - colors.count(right)
+    if diff == 0:
+        return (left, right)
+    return (left if diff > 0 else right,)
+
+
+def wisdom_color(fragments, rng):
+    candidates = wisdom_candidates(tuple(map(fragment_color, fragments)))
+    return candidates[0] if len(candidates) == 1 else rng.choice(candidates)
 
 
 def grow_tree(old, crystals, offers, rng):
@@ -851,20 +852,77 @@ def continuation(s, model):
     )
 
 
-def expected_one(s, action, model, seed):
-    return sum(
-        outcome.weight
-        * continuation(apply(s, action, outcome, model, random.Random(seed)), model)
-        for outcome in action.outcomes
-        if outcome.weight
+@lru_cache(maxsize=65536)
+def red_readiness(turns, colors, ready=None):
+    """Approximate best chance of having Red ready on the checkpoint turn.
+
+    The proxy board offers two single-fragment moves and one double, with
+    independent uniform offer colors. A double contains identical fragments.
+    This small DP supplies a policy heuristic, not the rollout probabilities.
+    """
+    if ready == "red":
+        return 1.0  # Can hold it until the race.
+    if turns == 0:
+        return 0.0
+    if ready:
+        return red_readiness(turns - 1, ())
+    if len(colors) == 8 or turns * 2 < 8 - len(colors):
+        return 0.0
+
+    def after_offer(color, count):
+        next_colors = colors + (color,) * min(count, 8 - len(colors))
+        if len(next_colors) < 8:
+            return red_readiness(turns - 1, next_colors)
+        possible = wisdom_candidates(next_colors)
+        if possible == ("red",):
+            return 1.0
+        retry = red_readiness(turns - 1, (), "other")
+        return (1 + retry) / 2 if "red" in possible else retry
+
+    singles = [after_offer(color, 1) for color in COLORS]
+    doubles = [after_offer(color, 2) for color in COLORS]
+    return sum(max(a, b, c) for a in singles for b in singles for c in doubles) / 27
+
+
+def year_end_guidance(s, model, checkpoint):
+    if s.turn > checkpoint:
+        return 0.0
+    _, base_stat, sp = YEAR_END[checkpoint]
+    # Approximate the utility of the race bonus, excluding insight-level awards.
+    stat_weight = sum(
+        model.weights[key] * (1 if value < model.targets[key] else model.surplus_weight)
+        for key, value in zip(STATS, s.stats, strict=True)
     )
+    bonus = (
+        0.35
+        * (1 + model.race_bonus / 100)
+        * (stat_weight * base_stat + model.sp_weight * sp)
+    )
+    turns = checkpoint - s.turn
+    if s.active:
+        chance = float(s.active == "red") if not turns else red_readiness(turns - 1, ())
+    else:
+        chance = red_readiness(turns, tuple(map(fragment_color, s.fragments)), s.ready)
+    return bonus * chance
+
+
+def expected_one(s, action, model, seed, checkpoint=None):
+    total = 0.0
+    for outcome in action.outcomes:
+        if outcome.weight:
+            next_state = apply(s, action, outcome, model, random.Random(seed))
+            score = continuation(next_state, model)
+            if checkpoint is not None:
+                score += year_end_guidance(next_state, model, checkpoint)
+            total += outcome.weight * score
+    return total
 
 
 def draw_outcome(action, rng):
     return rng.choices(action.outcomes, [x.weight for x in action.outcomes])[0]
 
 
-def rank(snapshot, config, *, horizon=4, samples=96, seed=1):
+def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=False):
     """Rank current actions by Monte Carlo rollout with a board-aware one-step policy."""
     if samples < 2 or horizon < 1:
         raise ValueError("horizon must be positive and samples must be at least 2")
@@ -877,30 +935,60 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1):
             "turn": start.turn,
             "rankings": [],
         }
+    checkpoint = (
+        next((turn for turn in YEAR_END if turn >= start.turn), None)
+        if through_year_end
+        else None
+    )
+    end = (
+        checkpoint + 1 if checkpoint is not None else min(FINISH, start.turn + horizon)
+    )
     seeds = random.Random(seed).sample(range(2**32), samples)
     outcomes = []
     for index, action in enumerate(actions):
         scores = []
         states = []
+        absorptions = []
+        red_at_race = 0
         for trial in seeds:
             # Paired uncertainty for all root actions. Separate RNGs per simulated turn
             # keep different action branches from shifting the next board's random draws.
             state = initial_state(snapshot, random.Random(trial))
             first = root_actions(snapshot, state, model)[index]
             rng = random.Random(trial ^ 0x5EED)
+            count = int(
+                checkpoint is not None
+                and state.turn < checkpoint
+                and first.absorb is not None
+            )
+            if state.turn == checkpoint and first.turn_cost:
+                red_at_race += (first.absorb or state.active) == "red"
             state = apply(state, first, draw_outcome(first, rng), model, rng)
-            end = min(FINISH, start.turn + horizon)
             while state.turn < end:
                 step_seed = (trial << 8) + state.turn
                 board = sampled_board(state, model, random.Random(step_seed))
                 choice = max(
-                    board, key=lambda a: expected_one(state, a, model, step_seed + 17)
+                    board,
+                    key=lambda a: expected_one(
+                        state, a, model, step_seed + 17, checkpoint
+                    ),
                 )
+                if checkpoint is not None and state.turn < checkpoint:
+                    count += choice.absorb is not None
+                elif state.turn == checkpoint:
+                    red_at_race += (choice.absorb or state.active) == "red"
                 rng = random.Random(step_seed + 29)
                 state = apply(state, choice, draw_outcome(choice, rng), model, rng)
             scores.append(continuation(state, model))
             states.append(state)
-        outcomes.append((action, scores, states))
+            absorptions.append(count)
+        race_metrics = {}
+        if checkpoint is not None:
+            race_metrics = {
+                "red_at_year_end_rate": red_at_race / samples,
+                "mean_absorptions_before_year_end": statistics.mean(absorptions),
+            }
+        outcomes.append((action, scores, states, race_metrics))
     outcomes.sort(key=lambda row: statistics.mean(row[1]), reverse=True)
     best_scores = outcomes[0][1]
     return {
@@ -908,7 +996,9 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1):
         "turn": start.turn,
         "sample_count": samples,
         "seed": seed,
-        "horizon": horizon,
+        "horizon": end - start.turn,
+        "last_simulated_turn": end - 1,
+        "year_end_checkpoint": checkpoint,
         "targets": model.targets,
         "unknown_card_ids": model.unknown_cards,
         "warnings": [
@@ -933,12 +1023,13 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1):
                 },
                 "mean_sp": statistics.mean(s.sp for s in states),
                 "mean_energy": statistics.mean(s.energy for s in states),
+                **race_metrics,
                 "expected_immediate_gains": {
                     key: sum(o.weight * o.gains.get(key, 0) for o in action.outcomes)
                     for key in sorted({k for o in action.outcomes for k in o.gains})
                 },
             }
-            for action, scores, states in outcomes
+            for action, scores, states, race_metrics in outcomes
         ],
     }
 
@@ -968,7 +1059,17 @@ def main(argv=None):
         type=int,
         help="replay the latest ranked occurrence of an event story",
     )
-    parser.add_argument("--horizon", type=int, default=4)
+    parser.add_argument(
+        "--horizon",
+        type=int,
+        default=4,
+        help="rollout turns when no race cutoff is selected",
+    )
+    parser.add_argument(
+        "--through-year-end",
+        action="store_true",
+        help="plan through the next year-end race, with Wisdom timing guidance",
+    )
     parser.add_argument("--samples", type=int, default=96)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--watch", action="store_true")
@@ -1018,6 +1119,7 @@ def main(argv=None):
                 horizon=args.horizon,
                 samples=args.samples,
                 seed=args.seed,
+                through_year_end=args.through_year_end,
             )
             if args.json:
                 print(json.dumps({"source": name, **result}), flush=True)
@@ -1027,19 +1129,34 @@ def main(argv=None):
                 )
                 if result["rankings"]:
                     print(
-                        f'Model horizon {result["horizon"]} turns, {result["sample_count"]} paired rollouts per action'
+                        f'Model horizon {result["horizon"]} turns (through turn {result["last_simulated_turn"]}), '
+                        f'{result["sample_count"]} paired rollouts per action'
                     )
                     if result["unknown_card_ids"]:
                         print(
                             f'Cards using neutral support data {result["unknown_card_ids"]}'
                         )
+                    checkpoint = result["year_end_checkpoint"]
+                    race_columns = (
+                        f' {"Red @ race":>10} {"Absorbs before":>14}'
+                        if checkpoint is not None
+                        else ""
+                    )
                     print(
-                        f'{"Action":<37} {"Utility":>9} {"Gap":>8} {"Pair SE":>8} {"Mean SP":>9} {"Energy":>8}'
+                        f'{"Action":<37} {"Utility":>9} {"Gap":>8} {"Pair SE":>8} '
+                        f'{"Mean SP":>9} {"Energy":>8}{race_columns}'
                     )
                     for row in result["rankings"]:
+                        race_columns = (
+                            f' {row["red_at_year_end_rate"]:>10.1%}'
+                            f' {row["mean_absorptions_before_year_end"]:>14.2f}'
+                            if checkpoint is not None
+                            else ""
+                        )
                         print(
                             f'{row["action"]:<37} {row["score"]:>9.2f} {row["behind_best"]:>8.2f} '
                             f'{row["paired_se"]:>8.2f} {row["mean_sp"]:>9.1f} {row["mean_energy"]:>8.1f}'
+                            f"{race_columns}"
                         )
                     sys.stdout.flush()
     except KeyboardInterrupt:

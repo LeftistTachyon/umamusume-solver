@@ -7,6 +7,7 @@ A read-only Python 3.10+ planner for Werseter's umadump exports. The bundle incl
 ```powershell
 python grandmasters_solver.py "path\to\career.zip"
 python grandmasters_solver.py "path\to\career.zip" --turn 26 --horizon 4 --samples 192
+python grandmasters_solver.py "path\to\career.zip" --turn 34 --through-year-end
 python grandmasters_solver.py "path\to\career.zip" --story-id 830010001
 python grandmasters_solver.py "path\to\career\turns" --watch
 ```
@@ -18,6 +19,8 @@ For live ranking, leave `events.json` or `log.json` alongside the `turns` direct
 ## What the scores mean
 
 The planner evaluates each available first action with paired Monte Carlo rollouts. It uses the current board's exported gains and training failure percentages for ordinary observed actions. On subsequent turns, it samples a new board, then chooses an action based on that board's modeled one-step expected utility. That board-aware policy is reused throughout the rollout. It provides approximate lookahead, with a default horizon of four turns. Current event choices are applied with no turn cost, then the planner simulates continuation from the resulting state.
+
+`--through-year-end` sets the cutoff just after the next year-end race (turn 24, 48, or 72). After turn 72, the normal horizon applies. The rollout policy uses a smaller dynamic program that tracks fragment colors and how many turns remain to estimate the chance of having Red ready in time. Its proxy board has two single-fragment offers and one double, with independent uniform colors. The full simulation still determines the race rewards and action ranking. The output includes the share of simulated races with Red active and the mean number of Wisdoms absorbed before race day. Both are estimates under the modeled rollout policy. The mode can take longer than the default, especially early in a year.
 
 Career-end utility subtracts weighted stat shortfalls and rewards SP. The default profile treats every missing stat point as one utility point, gives each SP a weight of 0.65, and gives zero value to stat surplus. Hints have a configurable approximate level value. Before the career ends, a cutoff heuristic adds continuation value for energy, mood, bonds, facilities and the Insight Tree. The `Utility` column is modeled improvement over the current state at that cutoff. `Gap` is the modeled utility difference from the top action. `Pair SE` measures Monte Carlo error of that paired difference and excludes uncertainty in the game model.
 
