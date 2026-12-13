@@ -79,6 +79,7 @@ SECONDARY = {
     "wit": ("speed",),
 }
 YEAR_END = {24: (1, 10, 50), 48: (2, 15, 60), 72: (3, 20, 70)}
+JUNIOR_END = min(YEAR_END)
 FINALE_REWARD = (20, 80)
 RACE_CHECKPOINTS = (*YEAR_END, FINALE)
 PURE_PASSION = 102
@@ -153,6 +154,9 @@ class Model:
     event_probabilities: dict
     chain_value: dict
     practice_perfect_tail_value: float
+    junior_bond_weight: float
+    junior_red_weight: float
+    junior_extra_turns: int
 
 
 def clamp(value, low, high):
@@ -293,11 +297,20 @@ def make_model(snapshot, config):
     sp_weight = config.get("sp_weight", 0.65)
     surplus_weight = config.get("surplus_weight", 0.0)
     hint_weight = config.get("hint_weight", 1.0)
+    junior_bond_weight = config.get("junior_bond_weight", 0.65)
+    junior_red_weight = config.get("junior_red_weight", 0.25)
+    junior_extra_turns = config.get("junior_extra_turns", 8)
     if any(
         not math.isfinite(x) or x < 0
-        for x in (*weights.values(), sp_weight, surplus_weight, hint_weight)
+        for x in (
+            *weights.values(), sp_weight, surplus_weight, hint_weight, junior_bond_weight
+        )
     ):
         raise ValueError("utility weights must be finite and nonnegative")
+    if not 0 <= junior_red_weight <= 1:
+        raise ValueError("junior_red_weight must be between 0 and 1")
+    if type(junior_extra_turns) is not int or not 0 <= junior_extra_turns < JUNIOR_END:
+        raise ValueError("junior_extra_turns must be an integer between 0 and 23")
     cards = tuple(card_effects(row, card_catalog) for row in rows)
     outings = [
         x
@@ -324,6 +337,9 @@ def make_model(snapshot, config):
         config.get("event_probabilities", {}),
         {int(k): v for k, v in config.get("chain_value", {}).items()},
         config.get("practice_perfect_tail_value", 0.0),
+        junior_bond_weight,
+        junior_red_weight,
+        junior_extra_turns,
     )
 
 
@@ -903,11 +919,20 @@ def continuation(s, model):
     # near the finale the pressure to preserve it falls.
     remaining = FINISH - s.turn
     bond_value = sum(min(80, b) for b in s.bonds) * 0.028 * min(remaining / 16, 1)
+    early_weight = model.junior_bond_weight * clamp(
+        (2 * JUNIOR_END + 1 - s.turn) / JUNIOR_END, 0, 1
+    )
+    bond_value += early_weight * sum(
+        min(80, s.bonds[slot - 1])
+        for card, slot in zip(model.cards, model.slots, strict=True)
+        if card.get("type") in STATS
+    )
     fragment_value = 1.5 * len(s.fragments) + (4 if s.ready else 0)
+    energy_value = 0.28 * min(s.energy, 60) + 0.14 * max(0, s.energy - 60)
     return (
         utility(s, model)
         + bond_value
-        + (0.28 * s.energy + 2 * (s.mood - 3) + fragment_value) * min(remaining / 3, 1)
+        + (energy_value + 2 * (s.mood - 3) + fragment_value) * min(remaining / 3, 1)
         + (sum(s.levels) * 3 + sum(s.facility) * 0.10) * min(remaining / 12, 1)
         + (
             model.practice_perfect_tail_value * remaining / 77
@@ -978,7 +1003,7 @@ def race_guidance(s, model, checkpoint, forced_races):
         chance = red_readiness(
             turns, tuple(map(fragment_color, s.fragments)), s.ready, forced_races
         )
-    return bonus * chance
+    return bonus * chance * (model.junior_red_weight if checkpoint == JUNIOR_END else 1)
 
 
 def expected_one(s, action, model, seed, checkpoint=None, forced_races=0):
@@ -1020,6 +1045,8 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=Fa
     end = (
         checkpoint + 1 if checkpoint is not None else min(FINISH, start.turn + horizon)
     )
+    if checkpoint == JUNIOR_END:
+        end += model.junior_extra_turns
     forced_races = 0
     if checkpoint is not None:
         for turn in range(start.turn, checkpoint):
@@ -1113,6 +1140,14 @@ def rank(snapshot, config, *, horizon=4, samples=96, seed=1, through_year_end=Fa
                 },
                 "mean_sp": statistics.mean(s.sp for s in states),
                 "mean_energy": statistics.mean(s.energy for s in states),
+                "mean_friendship_ready_supports": statistics.mean(
+                    sum(
+                        s.bonds[slot - 1] >= 80
+                        for card, slot in zip(model.cards, model.slots, strict=True)
+                        if card.get("type") in STATS
+                    )
+                    for s in states
+                ),
                 **race_metrics,
                 "expected_immediate_gains": {
                     key: sum(o.weight * o.gains.get(key, 0) for o in action.outcomes)
@@ -1232,9 +1267,11 @@ def main(argv=None):
                         if checkpoint is not None
                         else ""
                     )
+                    show_friendship = result["turn"] <= 2 * JUNIOR_END
+                    friendship_column = f' {"Bond >=80":>10}' if show_friendship else ""
                     print(
                         f'{"Action":<37} {"Utility":>9} {"Gap":>8} {"Pair SE":>8} '
-                        f'{"Mean SP":>9} {"Energy":>8}{race_columns}'
+                        f'{"Mean SP":>9} {"Energy":>8}{friendship_column}{race_columns}'
                     )
                     for row in result["rankings"]:
                         race_columns = (
@@ -1243,10 +1280,15 @@ def main(argv=None):
                             if checkpoint is not None
                             else ""
                         )
+                        friendship_column = (
+                            f' {row["mean_friendship_ready_supports"]:>10.2f}'
+                            if show_friendship
+                            else ""
+                        )
                         print(
                             f'{row["action"]:<37} {row["score"]:>9.2f} {row["behind_best"]:>8.2f} '
                             f'{row["paired_se"]:>8.2f} {row["mean_sp"]:>9.1f} {row["mean_energy"]:>8.1f}'
-                            f"{race_columns}"
+                            f"{friendship_column}{race_columns}"
                         )
                     sys.stdout.flush()
     except KeyboardInterrupt:
