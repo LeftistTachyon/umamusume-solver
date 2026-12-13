@@ -1,0 +1,166 @@
+{
+  "targets": {
+    "speed": 1500,
+    "stamina": 800,
+    "power": 1200,
+    "guts": 600,
+    "wit": 1100
+  },
+  "stat_weights": {
+    "speed": 1.0,
+    "stamina": 1.0,
+    "power": 1.0,
+    "guts": 1.0,
+    "wit": 1.0
+  },
+  "sp_weight": 0.65,
+  "surplus_weight": 0.0,
+  "hint_weight": 1.0,
+  "chain_value": {},
+  "practice_perfect_tail_value": 0.0,
+  "event_probabilities": {},
+  "cards": {
+    "30010": {
+      "type": "wit",
+      "priority": 35,
+      "friendship": 25,
+      "training": 15,
+      "mood": 30,
+      "flat": { "wit": 1 },
+      "wit_recovery": 5,
+      "race_bonus": 10
+    },
+    "30034": {
+      "type": "power",
+      "priority": 50,
+      "friendship": 30,
+      "training": 15,
+      "flat": { "stamina": 1, "power": 1 },
+      "race_bonus": 5
+    },
+    "30101": {
+      "type": "speed",
+      "priority": 80,
+      "friendship": 20,
+      "training": 5,
+      "flat": { "speed": 1, "skill_points": 2 },
+      "max_bond_friendship": 20
+    },
+    "30107": {
+      "type": "speed",
+      "priority": 35,
+      "friendship": 25,
+      "level_training": 5,
+      "mood": 30,
+      "flat": { "speed": 1, "power": 1 },
+      "race_bonus": 5
+    },
+    "30134": {
+      "type": "wit",
+      "priority": 50,
+      "friendship": 35,
+      "flat": { "wit": 2, "skill_points": 1 },
+      "wit_recovery": 5,
+      "race_bonus": 5
+    },
+    "30137": {
+      "friend": true,
+      "group": true,
+      "training": 10,
+      "flat": { "speed": 1, "stamina": 1, "power": 1 },
+      "friendship": 20,
+      "max_bond_friendship": 10,
+      "max_bond_mood": 15,
+      "max_bond_sp": 1,
+      "wit_recovery": 2
+    }
+  },
+  "trainees": {
+    "106802": {
+      "growth": { "speed": 10, "power": 10, "wit": 10 },
+      "races": {
+        "12": {
+          "name": "Junior Make Debut",
+          "mandatory": true,
+          "sp": 30,
+          "single_stat": 5,
+          "fans": 700
+        },
+        "24": {
+          "name": "Hopeful Stakes",
+          "optional": true,
+          "sp": 45,
+          "fans": 7000
+        },
+        "30": { "name": "March fan objective", "fan_floor": 5000 },
+        "31": {
+          "name": "Satsuki Sho",
+          "optional": true,
+          "sp": 45,
+          "fans": 11000
+        },
+        "34": {
+          "name": "Japanese Derby",
+          "optional": true,
+          "sp": 45,
+          "fans": 20000
+        },
+        "42": {
+          "name": "St. Lite Kinen",
+          "mandatory": true,
+          "sp": 35,
+          "single_stat": 8,
+          "fans": 5400
+        },
+        "44": {
+          "name": "Kikuka Sho",
+          "mandatory": true,
+          "sp": 45,
+          "fans": 12000
+        },
+        "48": {
+          "name": "Arima Kinen",
+          "mandatory": true,
+          "sp": 45,
+          "fans": 30000
+        },
+        "54": {
+          "name": "Osaka Hai",
+          "mandatory": true,
+          "sp": 45,
+          "fans": 13500
+        },
+        "56": {
+          "name": "Tenno Sho (Spring)",
+          "mandatory": true,
+          "sp": 45,
+          "fans": 15000
+        },
+        "60": {
+          "name": "Takarazuka Kinen",
+          "mandatory": true,
+          "sp": 45,
+          "fans": 15000
+        },
+        "68": {
+          "name": "Tenno Sho (Autumn)",
+          "mandatory": true,
+          "sp": 45,
+          "fans": 15000
+        },
+        "70": {
+          "name": "Japan Cup",
+          "mandatory": true,
+          "sp": 45,
+          "fans": 30000
+        },
+        "72": {
+          "name": "Arima Kinen",
+          "mandatory": true,
+          "sp": 45,
+          "fans": 30000
+        }
+      }
+    }
+  }
+}

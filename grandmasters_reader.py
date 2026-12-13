@@ -57,28 +57,59 @@ import sys
 import time
 from zipfile import BadZipFile, ZipFile
 
-
 STAT_FIELDS = {
-    "speed": "speed", "stamina": "stamina", "power": "power",
-    "guts": "guts", "wit": "wiz",
+    "speed": "speed",
+    "stamina": "stamina",
+    "power": "power",
+    "guts": "guts",
+    "wit": "wiz",
 }
 PARAMETERS = {
-    1: "speed", 2: "stamina", 3: "power", 4: "guts", 5: "wit",
-    10: "energy", 20: "motivation", 30: "skill_points",
+    1: "speed",
+    2: "stamina",
+    3: "power",
+    4: "guts",
+    5: "wit",
+    10: "energy",
+    20: "motivation",
+    30: "skill_points",
 }
 TRAINING_IDS = {
-    101: "speed", 105: "stamina", 102: "power", 103: "guts", 106: "wit",
-    601: "speed", 602: "stamina", 603: "power", 604: "guts", 605: "wit",
+    101: "speed",
+    105: "stamina",
+    102: "power",
+    103: "guts",
+    106: "wit",
+    601: "speed",
+    602: "stamina",
+    603: "power",
+    604: "guts",
+    605: "wit",
 }
 COMMAND_KINDS = {
-    1: "training", 2: "meal", 3: "recreation", 4: "race_entry",
-    6: "camp", 7: "rest", 8: "infirmary", 10: "live",
+    1: "training",
+    2: "meal",
+    3: "recreation",
+    4: "race_entry",
+    6: "camp",
+    7: "rest",
+    8: "infirmary",
+    10: "live",
 }
 PHASES = {
-    0: "none", 1: "turn_start", 2: "race", 3: "race_in_game",
-    4: "race_result", 5: "turn_end", 6: "minigame", 11: "factor_select",
-    12: "venus_race_top", 13: "venus_race_paddock", 14: "venus_race_in_game",
-    15: "venus_race_result", 20: "factor_lottery_end",
+    0: "none",
+    1: "turn_start",
+    2: "race",
+    3: "race_in_game",
+    4: "race_result",
+    5: "turn_end",
+    6: "minigame",
+    11: "factor_select",
+    12: "venus_race_top",
+    13: "venus_race_paddock",
+    14: "venus_race_in_game",
+    15: "venus_race_result",
+    20: "factor_lottery_end",
 }
 SNAPSHOT_NAME = re.compile(r"turn_(\d+)(?:_(\d+))?\.json")
 # UmaLauncher's numbered fragment icons identify these color/type combinations.
@@ -90,8 +121,12 @@ FRAGMENTS = {
 }
 # Names for the cards in the example deck. The snapshots supply card IDs.
 SUPPORT_NAMES = {
-    30010: "Fine Motion", 30034: "Rice Shower", 30101: "Agnes Tachyon",
-    30107: "Maruzensky", 30134: "Mejiro Ramonu", 30137: "Progenitors and Guides",
+    30010: "Fine Motion",
+    30034: "Rice Shower",
+    30101: "Agnes Tachyon",
+    30107: "Maruzensky",
+    30134: "Mejiro Ramonu",
+    30137: "Progenitors and Guides",
 }
 NPC_NAMES = {102: "Director Akikawa"}
 MOOD_NAMES = {1: "Awful", 2: "Bad", 3: "Normal", 4: "Good", 5: "Great"}
@@ -116,29 +151,55 @@ PROGENITOR_OUTINGS = {
     },
     9042: {
         "event": "The Cyclone's Strength",
-        "deltas": {"energy": 32, "max_energy": 4, "motivation": 1, "stamina": 8, "power": 8, "guts": 8, "bond": 5},
+        "deltas": {
+            "energy": 32,
+            "max_energy": 4,
+            "motivation": 1,
+            "stamina": 8,
+            "power": 8,
+            "guts": 8,
+            "bond": 5,
+        },
         "hints": {"Deep Breaths": 1, "All I've Got": 1},
     },
 }
 PROGENITOR_FOLLOWUPS = (
     {
-        "outing_number": 4, "event": "From Goddesses to Students",
+        "outing_number": 4,
+        "event": "From Goddesses to Students",
         "choices": [
             {"energy": 45, "motivation": 1, "bond": 5, **dict.fromkeys(STAT_FIELDS, 9)},
             {"energy": 45, "motivation": 1, "bond": 5, "speed": 24, "wit": 24},
-            {"energy": 45, "motivation": 1, "bond": 5, "stamina": 15, "power": 15, "guts": 15},
+            {
+                "energy": 45,
+                "motivation": 1,
+                "bond": 5,
+                "stamina": 15,
+                "power": 15,
+                "guts": 15,
+            },
         ],
     },
     {
-        "outing_number": 5, "event": "From Students to You",
-        "deltas": {"energy": 52, "motivation": 1, "bond": 5, "skill_points": 36, **dict.fromkeys(STAT_FIELDS, 9)},
-        "hints": {"Divine Speed": 3}, "condition": "Pure Passion",
+        "outing_number": 5,
+        "event": "From Students to You",
+        "deltas": {
+            "energy": 52,
+            "motivation": 1,
+            "bond": 5,
+            "skill_points": 36,
+            **dict.fromkeys(STAT_FIELDS, 9),
+        },
+        "hints": {"Divine Speed": 3},
+        "condition": "Pure Passion",
     },
 )
 
 
 def _recreation_options(actions, card_ids, partner_state):
-    menu_available = any(move["kind"] == "recreation" and move["available"] for move in actions)
+    menu_available = any(
+        move["kind"] == "recreation" and move["available"] for move in actions
+    )
     supports = []
     for row in partner_state or []:
         slot = row["training_partner_id"]
@@ -149,23 +210,34 @@ def _recreation_options(actions, card_ids, partner_state):
         for target in group or [row]:
             member = target.get("chara_id") if group else None
             reference = PROGENITOR_OUTINGS.get(member) if card_id == 30137 else None
-            supports.append({
-                "support_slot": slot, "support_card_id": card_id,
-                "group_member_id": member, "group_member_name": GODDESS_NAMES.get(member),
-                "outing_flag": target.get("is_outing"), "story_step": target.get("story_step"),
-                "reward_reference": (
-                    {**reference, "support_level": 50, "source": OUTING_SOURCE}
-                    if reference and target.get("story_step") == 0 else None
-                ),
-            })
+            supports.append(
+                {
+                    "support_slot": slot,
+                    "support_card_id": card_id,
+                    "group_member_id": member,
+                    "group_member_name": GODDESS_NAMES.get(member),
+                    "outing_flag": target.get("is_outing"),
+                    "story_step": target.get("story_step"),
+                    "reward_reference": (
+                        {**reference, "support_level": 50, "source": OUTING_SOURCE}
+                        if reference and target.get("story_step") == 0
+                        else None
+                    ),
+                }
+            )
     return {
         "menu_available": menu_available,
         "trainee": {"observable_outcome": None},
         "supports": supports,
         "followup_reward_reference": (
-            {"support_card_id": 30137, "support_level": 50, "source": OUTING_SOURCE,
-             "events": list(PROGENITOR_FOLLOWUPS)}
-            if 30137 in card_ids.values() else None
+            {
+                "support_card_id": 30137,
+                "support_level": 50,
+                "source": OUTING_SOURCE,
+                "events": list(PROGENITOR_FOLLOWUPS),
+            }
+            if 30137 in card_ids.values()
+            else None
         ),
     }
 
@@ -174,13 +246,21 @@ def _facility_progress(levels):
     progress = {}
     for row in levels or []:
         command_id, level = row["command_id"], row["level"]
-        if not 101 <= command_id <= 106 or command_id not in TRAINING_IDS or not 1 <= level <= 5:
+        if (
+            not 101 <= command_id <= 106
+            or command_id not in TRAINING_IDS
+            or not 1 <= level <= 5
+        ):
             continue
         minimum = FACILITY_THRESHOLDS[level - 1]
         next_threshold = FACILITY_THRESHOLDS[level] if level < 5 else None
         progress[TRAINING_IDS[command_id]] = {
-            "level": level, "points": None, "next_level_at": next_threshold,
-            "points_remaining_bounds": [1, next_threshold - minimum] if next_threshold is not None else None,
+            "level": level,
+            "points": None,
+            "next_level_at": next_threshold,
+            "points_remaining_bounds": (
+                [1, next_threshold - minimum] if next_threshold is not None else None
+            ),
         }
     return progress
 
@@ -195,24 +275,32 @@ def _rows(section, field, key):
 
 def _event_key(turn, event):
     contents = event.get("event_contents_info") or {}
-    return turn, event.get("event_id"), event.get("story_id"), event.get("chara_id"), contents.get("support_card_id")
+    return (
+        turn,
+        event.get("event_id"),
+        event.get("story_id"),
+        event.get("chara_id"),
+        contents.get("support_card_id"),
+    )
 
 
 def _event_options(events):
     options = []
     for event in events:
         contents = event.get("event_contents_info") or {}
-        options.append({
-            "event_id": event.get("event_id"),
-            "story_id": event.get("story_id"),
-            "chara_id": event.get("chara_id"),
-            "support_card_id": contents.get("support_card_id"),
-            "choices": contents.get("choice_array") or [],
-            "reward_previews": None,
-            "choice_actions": [],
-            "title": None,
-            "event_source": "pending_snapshot",
-        })
+        options.append(
+            {
+                "event_id": event.get("event_id"),
+                "story_id": event.get("story_id"),
+                "chara_id": event.get("chara_id"),
+                "support_card_id": contents.get("support_card_id"),
+                "choices": contents.get("choice_array") or [],
+                "reward_previews": None,
+                "choice_actions": [],
+                "title": None,
+                "event_source": "pending_snapshot",
+            }
+        )
     return options
 
 
@@ -224,16 +312,27 @@ def _choice_catalog(log):
     events = log.get("events") or []
     observations = [(item, None) for item in log.get("choice_observations") or []]
     for entry in events:
-        observations.extend((item, entry) for item in entry.get("choice_observations") or [])
+        observations.extend(
+            (item, entry) for item in entry.get("choice_observations") or []
+        )
     for observation, entry in observations:
         event = observation.get("event")
         turn = observation.get("turn")
         rewards = observation.get("choice_reward_array")
-        if turn is not None and isinstance(event, dict) and isinstance(rewards, list) and rewards:
+        if (
+            turn is not None
+            and isinstance(event, dict)
+            and isinstance(rewards, list)
+            and rewards
+        ):
             matches = indexed[_event_key(turn, event)]
             if rewards not in matches:
                 matches.append(rewards)
-            if active_sequence is None or observation.get("event_sequence") != active_sequence or turn != cursor.get("turn"):
+            if (
+                active_sequence is None
+                or observation.get("event_sequence") != active_sequence
+                or turn != cursor.get("turn")
+            ):
                 continue
             boundary = observation.get("after_sequence")
             if not isinstance(boundary, int):
@@ -241,16 +340,23 @@ def _choice_catalog(log):
             if entry is not None:
                 later = any(
                     record["sequence"] > boundary
-                    for field in ("effects", "selections") for record in entry.get(field) or []
+                    for field in ("effects", "selections")
+                    for record in entry.get(field) or []
                 )
             else:
                 later = any(
-                    record.get("event_sequence") == active_sequence and record["sequence"] > boundary
+                    record.get("event_sequence") == active_sequence
+                    and record["sequence"] > boundary
                     for record in log.get("entries") or []
                 )
             if not later and (active is None or boundary > active["boundary"]):
-                active = {"event": event, "turn": turn, "phase": observation.get("playing_state"),
-                          "title": cursor.get("event_title"), "boundary": boundary}
+                active = {
+                    "event": event,
+                    "turn": turn,
+                    "phase": observation.get("playing_state"),
+                    "title": cursor.get("event_title"),
+                    "boundary": boundary,
+                }
     return (indexed, active) if indexed else None
 
 
@@ -259,7 +365,11 @@ def _choice_actions(option, rewards):
     event_key = option["support_card_id"], option["story_id"]
     rice_start = event_key == (30034, 830034001)
     fine_start = event_key == (30010, 830010001)
-    buttons = {1: "top", 2: "bottom"} if rice_start else {1: "top", 2: "middle", 3: "bottom"} if fine_start else {}
+    buttons = (
+        {1: "top", 2: "bottom"}
+        if rice_start
+        else {1: "top", 2: "middle", 3: "bottom"} if fine_start else {}
+    )
     for reward in rewards or []:
         deltas = defaultdict(int)
         effects = []
@@ -283,16 +393,26 @@ def _choice_actions(option, rewards):
             elif display == 12 and rice_start:
                 effects.append({"kind": "end_support_chain", "support_card_id": 30034})
             elif display == 9 and target == 10 and fine_start:
-                effects.append({"kind": "gain_condition", "condition_id": 10, "name": "Practice Perfect"})
+                effects.append(
+                    {
+                        "kind": "gain_condition",
+                        "condition_id": 10,
+                        "name": "Practice Perfect",
+                    }
+                )
             else:
                 effects.append({"kind": "unmapped", **gain})
-        grouped[reward["select_index"]].append({"deltas": dict(deltas), "effects": effects})
+        grouped[reward["select_index"]].append(
+            {"deltas": dict(deltas), "effects": effects}
+        )
 
     return [
         {
             "choice_id": choice_id,
             "button": buttons.get(choice_id),
-            "chain_continues": choice_id == 1 if rice_start and choice_id in (1, 2) else None,
+            "chain_continues": (
+                choice_id == 1 if rice_start and choice_id in (1, 2) else None
+            ),
             "branches": branches,
         }
         for choice_id, branches in sorted(grouped.items())
@@ -305,7 +425,10 @@ def _attach_event_rewards(state, catalog, *, allow_active=False):
     indexed, active = catalog
     events = state["pending_events"]
     from_log = (
-        allow_active and active and state["decision_ready"] and state["turn"] == active["turn"]
+        allow_active
+        and active
+        and state["decision_ready"]
+        and state["turn"] == active["turn"]
         and state["phase"].replace("_", "").lower() == (active["phase"] or "").lower()
     )
     if from_log:
@@ -318,14 +441,23 @@ def _attach_event_rewards(state, catalog, *, allow_active=False):
         matches = indexed.get(_event_key(state["turn"], event), [])
         # Repeated events in the same turn can have different reward caches.
         rewards = matches[0] if len(matches) == 1 else None
-        options.append({
-            **option, "reward_previews": rewards, "choice_actions": _choice_actions(option, rewards),
-            "title": active["title"] if from_log else None,
-            "event_source": "active_event_log" if from_log else "pending_snapshot",
-        })
+        options.append(
+            {
+                **option,
+                "reward_previews": rewards,
+                "choice_actions": _choice_actions(option, rewards),
+                "title": active["title"] if from_log else None,
+                "event_source": "active_event_log" if from_log else "pending_snapshot",
+            }
+        )
     result = {
-        **state, "event_options": options,
-        "decision_kind": "event_choice" if any(len(option["choice_actions"]) > 1 for option in options) else "event",
+        **state,
+        "event_options": options,
+        "decision_kind": (
+            "event_choice"
+            if any(len(option["choice_actions"]) > 1 for option in options)
+            else "event"
+        ),
     }
     if from_log:
         result.update(
@@ -339,7 +471,11 @@ def _attach_event_rewards(state, catalog, *, allow_active=False):
 def _move(command, scenario_commands, fragment_offers, disabled, decision_ready, chara):
     kind = COMMAND_KINDS.get(command["command_type"], "unknown")
     command_id = command["command_id"]
-    name = TRAINING_IDS.get(command_id, f"training_{command_id}") if kind == "training" else kind
+    name = (
+        TRAINING_IDS.get(command_id, f"training_{command_id}")
+        if kind == "training"
+        else kind
+    )
     delta = defaultdict(int)
     for part in [command, *scenario_commands.get(command_id, [])]:
         for row in part.get("params_inc_dec_info_array") or []:
@@ -353,7 +489,11 @@ def _move(command, scenario_commands, fragment_offers, disabled, decision_ready,
     if failure_percent is not None and not 0 <= failure_percent <= 100:
         raise ValueError(f"Invalid training failure rate for command {command_id}")
     energy_after = None
-    if "energy" in delta and chara.get("vital") is not None and chara.get("max_vital") is not None:
+    if (
+        "energy" in delta
+        and chara.get("vital") is not None
+        and chara.get("max_vital") is not None
+    ):
         energy_after = max(0, min(chara["vital"] + delta["energy"], chara["max_vital"]))
 
     return {
@@ -364,8 +504,12 @@ def _move(command, scenario_commands, fragment_offers, disabled, decision_ready,
         "enabled_in_snapshot": enabled,
         "available": decision_ready and enabled is True,
         "level": command.get("level") if kind == "training" else None,
-        "failure_probability": None if failure_percent is None else failure_percent / 100,
-        "success_probability": None if failure_percent is None else (100 - failure_percent) / 100,
+        "failure_probability": (
+            None if failure_percent is None else failure_percent / 100
+        ),
+        "success_probability": (
+            None if failure_percent is None else (100 - failure_percent) / 100
+        ),
         "success_delta": dict(delta) if delta else None,
         "energy_after_success": energy_after,
         "training_partner_ids": command.get("training_partner_array") or [],
@@ -395,20 +539,26 @@ def parse_snapshot(snapshot):
     # ID 0 is an outing-category offer. The home board may list several
     # Recreation commands (such as 301 and 390) without a variant-specific offer.
     recreation_fragments = [
-        _decode_fragment(offer) for offer in fragment_offers.get(0, [])
+        _decode_fragment(offer)
+        for offer in fragment_offers.get(0, [])
         if COMMAND_KINDS.get(offer.get("command_type")) == "recreation"
     ]
     actions = [
-        _move(command, scenario_commands, fragment_offers, disabled, decision_ready, chara)
+        _move(
+            command, scenario_commands, fragment_offers, disabled, decision_ready, chara
+        )
         for command in home.get("command_info_array") or []
     ]
     support_cards = chara.get("support_card_array")
     card_ids = {
-        card["position"]: card["support_card_id"] for card in support_cards or []
+        card["position"]: card["support_card_id"]
+        for card in support_cards or []
         if "position" in card and "support_card_id" in card
     }
     partner_state = chara.get("evaluation_info_array")
-    bonds = {row["training_partner_id"]: row["evaluation"] for row in partner_state or []}
+    bonds = {
+        row["training_partner_id"]: row["evaluation"] for row in partner_state or []
+    }
     levels = chara.get("training_level_info_array")
     for move in actions:
         move["participants"] = [
@@ -421,7 +571,9 @@ def parse_snapshot(snapshot):
             }
             for partner in move["training_partner_ids"]
         ]
-        move["decoded_fragments"] = [_decode_fragment(offer) for offer in move["fragment_offers"]]
+        move["decoded_fragments"] = [
+            _decode_fragment(offer) for offer in move["fragment_offers"]
+        ]
 
     return {
         "schema_version": 1,
@@ -435,7 +587,9 @@ def parse_snapshot(snapshot):
         "decision_ready": decision_ready,
         "decision_kind": "turn_menu" if decision_ready else "event" if events else None,
         "stats": {name: chara.get(field) for name, field in STAT_FIELDS.items()},
-        "stat_caps": {name: chara.get(f"max_{field}") for name, field in STAT_FIELDS.items()},
+        "stat_caps": {
+            name: chara.get(f"max_{field}") for name, field in STAT_FIELDS.items()
+        },
         "energy": chara.get("vital"),
         "max_energy": chara.get("max_vital"),
         "motivation": chara.get("motivation"),
@@ -445,7 +599,9 @@ def parse_snapshot(snapshot):
         "skills": chara.get("skill_array"),
         "skill_hints": chara.get("skill_tips_array"),
         "condition_ids": chara.get("chara_effect_id_array"),
-        "aptitudes": {key: value for key, value in chara.items() if key.startswith("proper_")},
+        "aptitudes": {
+            key: value for key, value in chara.items() if key.startswith("proper_")
+        },
         "support_cards": support_cards,
         "bonds_by_partner": bonds,
         "partner_state": partner_state,
@@ -479,14 +635,20 @@ def _snapshot_key(name):
 def _turns_directory(path):
     path = Path(path)
     if not path.is_dir():
-        raise ValueError(f"Expected a turns directory or single career directory: {path}")
+        raise ValueError(
+            f"Expected a turns directory or single career directory: {path}"
+        )
     nested = path / "turns"
     return nested if nested.is_dir() else path
 
 
 def _snapshot_paths(folder):
     return sorted(
-        (path for path in folder.iterdir() if _snapshot_key(path.name) and path.is_file()),
+        (
+            path
+            for path in folder.iterdir()
+            if _snapshot_key(path.name) and path.is_file()
+        ),
         key=lambda path: _snapshot_key(path.name),
     )
 
@@ -526,13 +688,16 @@ def iter_snapshots(path):
             raise ValueError(f"No turn snapshots in {path}")
         catalog = _local_choice_catalog(folder, {})
         for file in files:
-            yield file.name, _attach_event_rewards(_read(file), catalog, allow_active=file == files[-1])
+            yield file.name, _attach_event_rewards(
+                _read(file), catalog, allow_active=file == files[-1]
+            )
     elif path.suffix.lower() == ".zip":
         with ZipFile(path) as archive:
             entries = [
                 (PurePosixPath(entry.filename), entry)
                 for entry in archive.infolist()
-                if not entry.is_dir() and _snapshot_key(PurePosixPath(entry.filename).name)
+                if not entry.is_dir()
+                and _snapshot_key(PurePosixPath(entry.filename).name)
             ]
             if not entries:
                 raise ValueError(f"No turn snapshots in {path}")
@@ -548,11 +713,15 @@ def iter_snapshots(path):
             ordered = sorted(entries, key=lambda item: _snapshot_key(item[0].name))
             for name, entry in ordered:
                 state = parse_snapshot(json.loads(archive.read(entry)))
-                yield str(name), _attach_event_rewards(state, catalog, allow_active=entry == ordered[-1][1])
+                yield str(name), _attach_event_rewards(
+                    state, catalog, allow_active=entry == ordered[-1][1]
+                )
     else:
         catalog = _local_choice_catalog(path.parent, {})
         files = _snapshot_paths(path.parent)
-        yield path.name, _attach_event_rewards(_read(path), catalog, allow_active=bool(files and path == files[-1]))
+        yield path.name, _attach_event_rewards(
+            _read(path), catalog, allow_active=bool(files and path == files[-1])
+        )
 
 
 def watch_snapshots(path, interval=0.5, *, on_error=None):
@@ -577,10 +746,12 @@ def watch_snapshots(path, interval=0.5, *, on_error=None):
                     state = _read(file)
                 except (OSError, UnicodeError, ValueError, KeyError, TypeError):
                     continue
-                seen.update(files[:index + 1])
+                seen.update(files[: index + 1])
                 initial = False
                 latest = (file.name, state)
-                displayed = _attach_event_rewards(state, catalog, allow_active=file == files[-1])
+                displayed = _attach_event_rewards(
+                    state, catalog, allow_active=file == files[-1]
+                )
                 yield file.name, displayed
                 break
 
@@ -591,7 +762,13 @@ def watch_snapshots(path, interval=0.5, *, on_error=None):
                     continue
                 try:
                     state = _read(file)
-                except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
+                except (
+                    OSError,
+                    UnicodeError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                ) as error:
                     message = str(error)
                     if on_error is not None and problems.get(file) != message:
                         on_error(file, message)
@@ -600,14 +777,18 @@ def watch_snapshots(path, interval=0.5, *, on_error=None):
                 seen.add(file)
                 problems.pop(file, None)
                 latest = (file.name, state)
-                displayed = _attach_event_rewards(state, catalog, allow_active=file == files[-1])
+                displayed = _attach_event_rewards(
+                    state, catalog, allow_active=file == files[-1]
+                )
                 yield file.name, displayed
         elif files and on_error is not None and files[-1] not in problems:
             problems[files[-1]] = "waiting for a readable snapshot"
             on_error(files[-1], problems[files[-1]])
         if latest is not None:
             source, state = latest
-            refreshed = _attach_event_rewards(state, catalog, allow_active=bool(files and files[-1].name == source))
+            refreshed = _attach_event_rewards(
+                state, catalog, allow_active=bool(files and files[-1].name == source)
+            )
             if refreshed != displayed:
                 displayed = refreshed
                 yield source, displayed
@@ -615,8 +796,13 @@ def watch_snapshots(path, interval=0.5, *, on_error=None):
 
 
 DISPLAY_STATS = {
-    "speed": "Speed", "stamina": "Stamina", "power": "Power",
-    "guts": "Guts", "wit": "Wit", "skill_points": "SP", "energy": "Energy",
+    "speed": "Speed",
+    "stamina": "Stamina",
+    "power": "Power",
+    "guts": "Guts",
+    "wit": "Wit",
+    "skill_points": "SP",
+    "energy": "Energy",
     "motivation": "Mood",
 }
 
@@ -634,14 +820,18 @@ def _preview_matches(state, previous, changes):
     # A turn-end snapshot may retain the training board from before the move.
     # Use the last decision snapshot independently of that retained board.
     if not (
-        state["turn"] == previous["turn"] and state["phase"] == "turn_end"
-        and previous["decision_ready"] and changes
+        state["turn"] == previous["turn"]
+        and state["phase"] == "turn_end"
+        and previous["decision_ready"]
+        and changes
         and changes.keys() == DISPLAY_STATS.keys()
     ):
         return None
     matches = []
     for move in previous["actions"]:
-        if not (move["available"] and move["kind"] == "training" and move["success_delta"]):
+        if not (
+            move["available"] and move["kind"] == "training" and move["success_delta"]
+        ):
             continue
         expected = move["success_delta"].copy()
         if move["energy_after_success"] is not None:
@@ -654,29 +844,44 @@ def _preview_matches(state, previous, changes):
 
 
 def _show_observed(state, previous):
-    if previous is None or state["career_id"] is None or state["career_id"] != previous["career_id"]:
+    if (
+        previous is None
+        or state["career_id"] is None
+        or state["career_id"] != previous["career_id"]
+    ):
         return
     before = _tracked_values(previous)
     after = _tracked_values(state)
     changes = {
-        key: after[key] - before[key] for key in DISPLAY_STATS
+        key: after[key] - before[key]
+        for key in DISPLAY_STATS
         if before[key] is not None and after[key] is not None
     }
-    differences = ", ".join(f"{DISPLAY_STATS[key]} {value:+d}" for key, value in changes.items() if value)
+    differences = ", ".join(
+        f"{DISPLAY_STATS[key]} {value:+d}" for key, value in changes.items() if value
+    )
     if differences:
         print(f"Observed since last snapshot  {differences}")
     matches = _preview_matches(state, previous, changes) if differences else None
     if matches:
-        print(f"Preview check                 Matches {' / '.join(matches)} (inferred from deltas)")
+        print(
+            f"Preview check                 Matches {' / '.join(matches)} (inferred from deltas)"
+        )
     elif matches == []:
-        print("Preview check                 No exact training match for these observed changes")
+        print(
+            "Preview check                 No exact training match for these observed changes"
+        )
 
 
 def _decode_fragment(offer):
     spirit_id = offer.get("spirit_id")
     color, kind = FRAGMENTS.get(spirit_id, (None, None))
-    return {"spirit_id": spirit_id, "color": color, "type": kind,
-            "count": 2 if offer.get("is_boost") else 1}
+    return {
+        "spirit_id": spirit_id,
+        "color": color,
+        "type": kind,
+        "count": 2 if offer.get("is_boost") else 1,
+    }
 
 
 def _decode_insight(venus):
@@ -686,26 +891,45 @@ def _decode_insight(venus):
     # Exported positions are 1–8 for fragments, 9–12 for crystals,
     # 13–14 for merged crystals, and 15 for completed Wisdom.
     grouped = {}
-    for key, first, last in (("fragments", 1, 8), ("crystals", 9, 12), ("merged_crystals", 13, 14)):
+    for key, first, last in (
+        ("fragments", 1, 8),
+        ("crystals", 9, 12),
+        ("merged_crystals", 13, 14),
+    ):
         grouped[key] = [
-            {"slot": row["spirit_num"], "effect_group_id": row.get("effect_group_id"),
-             **_decode_fragment(row)}
+            {
+                "slot": row["spirit_num"],
+                "effect_group_id": row.get("effect_group_id"),
+                **_decode_fragment(row),
+            }
             for row in sorted(tree or [], key=lambda row: row["spirit_num"])
             if first <= row["spirit_num"] <= last
         ]
     wisdom = next((row for row in tree or [] if row["spirit_num"] == 15), None)
     anchors = [row["color"] for row in grouped["fragments"] if row["slot"] in (1, 5)]
     return {
-        "tree": tree, "active_effects": active, "goddess_levels": levels,
+        "tree": tree,
+        "active_effects": active,
+        "goddess_levels": levels,
         **grouped,
         "fragment_count": len(grouped["fragments"]) if tree is not None else None,
-        "locked_wisdom_color": anchors[0] if len(anchors) == 2 and anchors[0] == anchors[1] else None,
-        "completed_wisdom": (
-            {**wisdom, "goddess": GODDESS_NAMES.get(wisdom["spirit_id"]),
-             "color": GODDESS_COLORS.get(wisdom["spirit_id"])}
-            if wisdom else None
+        "locked_wisdom_color": (
+            anchors[0] if len(anchors) == 2 and anchors[0] == anchors[1] else None
         ),
-        "wisdom_ready": bool(wisdom) and not active if tree is not None and active is not None else None,
+        "completed_wisdom": (
+            {
+                **wisdom,
+                "goddess": GODDESS_NAMES.get(wisdom["spirit_id"]),
+                "color": GODDESS_COLORS.get(wisdom["spirit_id"]),
+            }
+            if wisdom
+            else None
+        ),
+        "wisdom_ready": (
+            bool(wisdom) and not active
+            if tree is not None and active is not None
+            else None
+        ),
     }
 
 
@@ -713,7 +937,11 @@ def _fragment_text(fragments):
     labels = []
     for fragment in fragments:
         color, kind = fragment["color"], fragment["type"]
-        label = f"{color.title()} {kind.replace('_', ' ').title()}" if color else f'ID #{fragment["spirit_id"]}'
+        label = (
+            f"{color.title()} {kind.replace('_', ' ').title()}"
+            if color
+            else f'ID #{fragment["spirit_id"]}'
+        )
         if fragment["count"] == 2:
             label += " x2"
         labels.append(label)
@@ -726,7 +954,11 @@ def _show_insight(insight):
         print("Insight Tree  unavailable in snapshot")
         return
     print(f"\nInsight Tree  {count}/8 fragments")
-    for key, title in (("fragments", "Fragments"), ("crystals", "Crystals"), ("merged_crystals", "Merged crystals")):
+    for key, title in (
+        ("fragments", "Fragments"),
+        ("crystals", "Crystals"),
+        ("merged_crystals", "Merged crystals"),
+    ):
         slots = [f'{row["slot"]} {_fragment_text([row])}' for row in insight[key]]
         if slots:
             print(f'  {title:<16} {" | ".join(slots)}')
@@ -734,8 +966,13 @@ def _show_insight(insight):
     if wisdom and insight["wisdom_ready"]:
         print(f'  Ready Wisdom     {wisdom["goddess"] or wisdom["spirit_id"]}')
     elif not wisdom and insight["locked_wisdom_color"]:
-        print(f'  On completion    {insight["locked_wisdom_color"].title()} Wisdom (slots 1 and 5 match)')
-    active = [GODDESS_NAMES.get(row["chara_id"], f'#{row["chara_id"]}') for row in insight["active_effects"] or []]
+        print(
+            f'  On completion    {insight["locked_wisdom_color"].title()} Wisdom (slots 1 and 5 match)'
+        )
+    active = [
+        GODDESS_NAMES.get(row["chara_id"], f'#{row["chara_id"]}')
+        for row in insight["active_effects"] or []
+    ]
     if active:
         print(f'  Active Wisdom    {", ".join(active)}')
     levels = [
@@ -757,7 +994,9 @@ def _show_supports(state, card_names, training):
         for card in cards:
             slot, card_id = card.get("position"), card.get("support_card_id")
             name = card_names.get(card_id, "Support card")
-            print(f'  Slot {slot}  {name} #{card_id}  {_bond_label(state["bonds_by_partner"].get(slot))}')
+            print(
+                f'  Slot {slot}  {name} #{card_id}  {_bond_label(state["bonds_by_partner"].get(slot))}'
+            )
     if training:
         print("\nTraining participants  (! = hint marker)")
         for move in training:
@@ -795,7 +1034,9 @@ def _show_recreation(recreation, card_names):
         parts.extend(f"{name} hint +{level}" for name, level in reward["hints"].items())
         if reward.get("cures_negative_conditions"):
             parts.append("Cures negative conditions")
-        print(f'  {name}  |  Lv {reward["support_level"]} reference  |  {", ".join(parts)}')
+        print(
+            f'  {name}  |  Lv {reward["support_level"]} reference  |  {", ".join(parts)}'
+        )
     if not unlocked and recreation["supports"]:
         print("  No individual support outing flagged")
 
@@ -806,14 +1047,35 @@ def _show_facilities(progress):
     print("\nPermanent facility levels  (exact point counters absent from snapshot)")
     for name, item in progress.items():
         threshold = item["next_level_at"]
-        next_level = f"next at {threshold} total points" if threshold is not None else "max level"
+        next_level = (
+            f"next at {threshold} total points"
+            if threshold is not None
+            else "max level"
+        )
         print(f'  {name.title():<8} Lv {item["level"]}  |  {next_level}')
 
 
 def _show_moves(state, card_names):
     actions = state["actions"]
-    training = [move for move in actions if move["available"] and move["kind"] == "training"]
-    rows = [("Training", "Lv", "SPD", "STA", "POW", "GUT", "WIT", "SP", "Energy +/-", "Energy after", "Fail", "Fragment")]
+    training = [
+        move for move in actions if move["available"] and move["kind"] == "training"
+    ]
+    rows = [
+        (
+            "Training",
+            "Lv",
+            "SPD",
+            "STA",
+            "POW",
+            "GUT",
+            "WIT",
+            "SP",
+            "Energy +/-",
+            "Energy after",
+            "Fail",
+            "Fragment",
+        )
+    ]
     for move in training:
         delta = move["success_delta"]
         gains = [
@@ -821,16 +1083,32 @@ def _show_moves(state, card_names):
             for key in (*STAT_FIELDS, "skill_points", "energy")
         ]
         risk = move["failure_probability"]
-        rows.append((
-            move["name"].title(), str(move["level"] or "-"), *gains,
-            str(move["energy_after_success"]) if move["energy_after_success"] is not None else "-",
-            f"{risk:.0%}" if risk is not None else "?", _fragment_text(move["decoded_fragments"]),
-        ))
+        rows.append(
+            (
+                move["name"].title(),
+                str(move["level"] or "-"),
+                *gains,
+                (
+                    str(move["energy_after_success"])
+                    if move["energy_after_success"] is not None
+                    else "-"
+                ),
+                f"{risk:.0%}" if risk is not None else "?",
+                _fragment_text(move["decoded_fragments"]),
+            )
+        )
     if len(rows) > 1:
         print("\nTraining preview on success")
         widths = [max(map(len, column)) for column in zip(*rows)]
         for name, *cells in rows:
-            print("  ".join([name.ljust(widths[0]), *(cell.rjust(width) for cell, width in zip(cells, widths[1:]))]))
+            print(
+                "  ".join(
+                    [
+                        name.ljust(widths[0]),
+                        *(cell.rjust(width) for cell, width in zip(cells, widths[1:])),
+                    ]
+                )
+            )
     _show_supports(state, card_names, training)
     _show_facilities(state["facility_progress"])
 
@@ -842,9 +1120,18 @@ def _show_moves(state, card_names):
             unavailable.append(label)
         elif move["kind"] != "training":
             delta = move["success_delta"]
-            if move["kind"] == "recreation" and not (delta or move["decoded_fragments"]):
+            if move["kind"] == "recreation" and not (
+                delta or move["decoded_fragments"]
+            ):
                 continue
-            preview = ", ".join(f"{DISPLAY_STATS.get(key, key)} {value:+d}" for key, value in delta.items()) if delta else "outcome unreported"
+            preview = (
+                ", ".join(
+                    f"{DISPLAY_STATS.get(key, key)} {value:+d}"
+                    for key, value in delta.items()
+                )
+                if delta
+                else "outcome unreported"
+            )
             fragment = _fragment_text(move["decoded_fragments"])
             if fragment != "-":
                 preview += f", fragment {fragment}"
@@ -852,8 +1139,12 @@ def _show_moves(state, card_names):
     if other:
         print("\nOther available commands")
         print("\n".join(other))
-    if state["recreation_fragments"] and any(move["available"] and move["kind"] == "recreation" for move in actions):
-        print(f'  Recreation fragment offer  {_fragment_text(state["recreation_fragments"])}')
+    if state["recreation_fragments"] and any(
+        move["available"] and move["kind"] == "recreation" for move in actions
+    ):
+        print(
+            f'  Recreation fragment offer  {_fragment_text(state["recreation_fragments"])}'
+        )
     _show_recreation(state["recreation"], card_names)
     if unavailable:
         print(f'Unavailable  {", ".join(unavailable)}')
@@ -863,19 +1154,33 @@ def _show_events(options, card_names):
     print("\nPending events")
     for event in options:
         card_id = event["support_card_id"]
-        support = f'  |  {card_names.get(card_id, f"Support #{card_id}")}' if card_id else ""
+        support = (
+            f'  |  {card_names.get(card_id, f"Support #{card_id}")}' if card_id else ""
+        )
         title = f'{event["title"]}  |  ' if event["title"] else ""
-        print(f'  {title}Event #{event["event_id"]}  |  Story #{event["story_id"]}{support}')
+        print(
+            f'  {title}Event #{event["event_id"]}  |  Story #{event["story_id"]}{support}'
+        )
         if event["choice_actions"]:
             print("    Possible choice outcomes from event log")
             for choice in event["choice_actions"]:
-                label = choice["button"].title() if choice["button"] else f'Choice ID {choice["choice_id"]}'
+                label = (
+                    choice["button"].title()
+                    if choice["button"]
+                    else f'Choice ID {choice["choice_id"]}'
+                )
                 for branch in choice["branches"]:
-                    gains = [f"{DISPLAY_STATS.get(stat, stat)} {value:+d}" for stat, value in branch["deltas"].items()]
+                    gains = [
+                        f"{DISPLAY_STATS.get(stat, stat)} {value:+d}"
+                        for stat, value in branch["deltas"].items()
+                    ]
                     for effect in branch["effects"]:
                         kind = effect["kind"]
                         if kind == "bond":
-                            target = card_names.get(effect.get("support_card_id"), f'target #{effect["target_id"]}')
+                            target = card_names.get(
+                                effect.get("support_card_id"),
+                                f'target #{effect["target_id"]}',
+                            )
                             gains.append(f'{target} bond {effect["amount"]:+d}')
                         elif kind == "skill_hint":
                             skill = effect.get("name", f'Skill #{effect["skill_id"]}')
@@ -901,11 +1206,15 @@ def _show_events(options, card_names):
                     details.append(f'item #{choice["receive_item_id"]}')
                 if choice.get("target_race_id"):
                     details.append(f'race #{choice["target_race_id"]}')
-                print(f'      Select index {choice.get("select_index", "?")}  |  {", ".join(details)}')
+                print(
+                    f'      Select index {choice.get("select_index", "?")}  |  {", ".join(details)}'
+                )
         else:
             print("    No choice entries in this snapshot.")
         if event["choices"]:
-            print("    Reward values unavailable in the snapshot and matching event log.")
+            print(
+                "    Reward values unavailable in the snapshot and matching event log."
+            )
 
 
 def _show(source, state, previous=None, card_names=SUPPORT_NAMES):
@@ -918,8 +1227,12 @@ def _show(source, state, previous=None, card_names=SUPPORT_NAMES):
     if previous is not None:
         print()
     print(f'Turn {state["turn"]} | {status} | {PurePosixPath(source).name}')
-    print("  ".join(f'{DISPLAY_STATS[key]} {state["stats"][key]}' for key in STAT_FIELDS))
-    print(f'Energy {state["energy"]}/{state["max_energy"]}   SP {state["skill_points"]}   Mood {state["mood"] or "Unknown"}')
+    print(
+        "  ".join(f'{DISPLAY_STATS[key]} {state["stats"][key]}' for key in STAT_FIELDS)
+    )
+    print(
+        f'Energy {state["energy"]}/{state["max_energy"]}   SP {state["skill_points"]}   Mood {state["mood"] or "Unknown"}'
+    )
     _show_observed(state, previous)
     _show_insight(state["insight"])
     if state["decision_ready"]:
@@ -933,11 +1246,23 @@ def _show(source, state, previous=None, card_names=SUPPORT_NAMES):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("path", type=Path, help="snapshot JSON, ZIP, turns folder, or one career folder")
-    parser.add_argument("--watch", action="store_true", help="follow new snapshots in one directory")
-    parser.add_argument("--interval", type=float, default=0.5, help="watch poll interval in seconds")
-    parser.add_argument("--json", action="store_true", help="emit one JSON object per line")
-    parser.add_argument("--support-names", type=Path, help="JSON object mapping support card IDs to display names")
+    parser.add_argument(
+        "path", type=Path, help="snapshot JSON, ZIP, turns folder, or one career folder"
+    )
+    parser.add_argument(
+        "--watch", action="store_true", help="follow new snapshots in one directory"
+    )
+    parser.add_argument(
+        "--interval", type=float, default=0.5, help="watch poll interval in seconds"
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="emit one JSON object per line"
+    )
+    parser.add_argument(
+        "--support-names",
+        type=Path,
+        help="JSON object mapping support card IDs to display names",
+    )
     args = parser.parse_args(argv)
 
     def report_error(file, message):
@@ -947,23 +1272,40 @@ def main(argv=None):
         card_names = SUPPORT_NAMES.copy()
         if args.support_names:
             overrides = json.loads(args.support_names.read_bytes())
-            if not isinstance(overrides, dict) or not all(isinstance(name, str) for name in overrides.values()):
-                raise ValueError("--support-names expects a JSON object of card IDs and names")
-            card_names.update({int(card_id): name for card_id, name in overrides.items()})
+            if not isinstance(overrides, dict) or not all(
+                isinstance(name, str) for name in overrides.values()
+            ):
+                raise ValueError(
+                    "--support-names expects a JSON object of card IDs and names"
+                )
+            card_names.update(
+                {int(card_id): name for card_id, name in overrides.items()}
+            )
         snapshots = (
             watch_snapshots(args.path, args.interval, on_error=report_error)
-            if args.watch else iter_snapshots(args.path)
+            if args.watch
+            else iter_snapshots(args.path)
         )
         previous = None
         for source, state in snapshots:
             if args.json:
-                print(json.dumps({"source": source, **state}, separators=(",", ":")), flush=True)
+                print(
+                    json.dumps({"source": source, **state}, separators=(",", ":")),
+                    flush=True,
+                )
             elif state != previous:
                 _show(source, state, previous, card_names)
                 previous = state
     except KeyboardInterrupt:
         return 0
-    except (BadZipFile, OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
+    except (
+        BadZipFile,
+        OSError,
+        UnicodeError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ) as error:
         print(f"{args.path}: {error}", file=sys.stderr)
         return 1
     return 0

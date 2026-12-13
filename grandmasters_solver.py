@@ -1,0 +1,1054 @@
+"""Sampled receding-horizon planner for Grandmasters exports (Python 3.10+)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import statistics
+import sys
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from grandmasters_reader import (
+    FACILITY_THRESHOLDS,
+    FRAGMENTS,
+    GODDESS_COLORS,
+    STAT_FIELDS,
+    iter_snapshots,
+    watch_snapshots,
+)
+
+STATS = tuple(STAT_FIELDS)
+TRACKS = (*STATS, "skill_points")
+COLORS = ("red", "blue", "yellow")
+FINISH = 78  # terminal boundary after the 77th training-calendar turn
+TARGETS = dict(zip(STATS, (1500, 800, 1200, 600, 1100), strict=True))
+# GameWith's published sample, including the separate Night Owl outcome.
+REST = ((975, 70, False), (2226, 50, False), (492, 30, False), (140, 30, True))
+# Kamigame's 100-outing sample, summarized by Uma Musume Hub.
+RECREATION = ((40, 0, 2), (46, 10, 1), (13, 20, 1), (1, 30, 1))
+INSIGHT_TRAIN = (0, 0.05, 0.08, 0.11, 0.13, 0.15)
+RED_DISCOUNT = (0, 0.10, 0.15, 0.18, 0.20, 0.23)
+# Each row is the level-1 through level-5 base; final row is red Wisdom.
+# Values checked against the Grandmasters table and umaSim GmStore data.
+BASE = {
+    "speed": (
+        (10, 3, -19),
+        (11, 3, -20),
+        (12, 3, -21),
+        (13, 4, -23),
+        (14, 5, -25),
+        (15, 6, -25),
+    ),
+    "stamina": (
+        (8, 6, -20),
+        (9, 6, -21),
+        (10, 6, -22),
+        (11, 7, -24),
+        (12, 8, -26),
+        (13, 9, -26),
+    ),
+    "power": (
+        (9, 4, -20),
+        (10, 4, -21),
+        (11, 4, -22),
+        (12, 5, -24),
+        (13, 6, -26),
+        (14, 7, -26),
+    ),
+    "guts": (
+        (9, 2, 3, -20),
+        (10, 2, 3, -21),
+        (11, 2, 3, -22),
+        (12, 3, 3, -24),
+        (13, 3, 4, -26),
+        (14, 4, 5, -26),
+    ),
+    "wit": ((8, 2, 5), (9, 2, 5), (10, 2, 5), (11, 3, 5), (12, 4, 5), (13, 5, 5)),
+}
+SECONDARY = {
+    "speed": ("power",),
+    "stamina": ("guts",),
+    "power": ("stamina",),
+    "guts": ("speed", "power"),
+    "wit": ("speed",),
+}
+YEAR_END = {24: (1, 10, 50), 48: (2, 15, 60), 72: (3, 20, 70)}
+
+
+@dataclass(frozen=True)
+class State:
+    turn: int
+    stats: tuple[int, ...]
+    sp: int
+    energy: int
+    max_energy: int
+    mood: int
+    fans: int
+    bonds: tuple[int, ...]
+    facility: tuple[int, ...]
+    fragments: tuple[int, ...] = ()
+    # Ordered (slot, fragment ID, flat stat/SP gain).
+    crystals: tuple[tuple[int, int, int], ...] = ()
+    levels: tuple[int, ...] = (0, 0, 0)
+    ready: str | None = None
+    active: str | None = None
+    conditions: frozenset = frozenset()
+    hints: tuple = ()
+    outing_used: frozenset = frozenset()
+    dead_chains: frozenset = frozenset()
+    fan_shortfall: int = 0
+
+
+@dataclass(frozen=True)
+class Outcome:
+    weight: float
+    gains: dict
+    fragments: tuple[int, ...] = ()
+    bonds: tuple[tuple[int, int], ...] = ()
+    effects: tuple[dict, ...] = ()
+    facility: str | None = None
+    outing: int | None = None
+
+
+@dataclass(frozen=True)
+class Action:
+    name: str
+    outcomes: tuple[Outcome, ...]
+    turn_cost: int = 1
+    absorb: str | None = None
+
+
+@dataclass(frozen=True)
+class Model:
+    cards: tuple[dict, ...]
+    slots: tuple[int, ...]
+    caps: tuple[int, ...]
+    growth: dict
+    targets: dict
+    weights: dict
+    races: dict
+    outings: tuple[dict, ...]
+    race_bonus: float
+    sp_weight: float
+    surplus_weight: float
+    hint_weight: float
+    unknown_cards: tuple[int, ...]
+    event_probabilities: dict
+    chain_value: dict
+    practice_perfect_tail_value: float
+
+
+def clamp(value, low, high):
+    return max(low, min(high, value))
+
+
+def camp(turn):
+    return 37 <= turn <= 40 or 61 <= turn <= 64
+
+
+def fragment_ids(offers):
+    return tuple(
+        item["spirit_id"]
+        for item in offers
+        if item["spirit_id"] in FRAGMENTS
+        for _ in range(item["count"])
+    )
+
+
+def fragment_color(piece):
+    return FRAGMENTS[piece][0]
+
+
+def points_bonus(fragments, slot):
+    width = 2 if slot <= 12 else 4
+    index = (slot - (9 if width == 2 else 13)) * width
+    return 2 + (
+        fragment_color(fragments[index])
+        != fragment_color(fragments[index + width // 2])
+    )
+
+
+def initial_state(snapshot, rng):
+    tree = snapshot["insight"]
+    fragments = tuple(
+        piece["spirit_id"]
+        for piece in tree["fragments"]
+        if piece["spirit_id"] in FRAGMENTS
+    )
+    crystals = tuple(
+        (node["slot"], node["spirit_id"], points_bonus(fragments, node["slot"]))
+        for layer in ("crystals", "merged_crystals")
+        for node in tree[layer]
+        if node["spirit_id"] in FRAGMENTS
+        and len(fragments)
+        >= (node["slot"] - (8 if layer == "crystals" else 12))
+        * (2 if layer == "crystals" else 4)
+    )
+    by_goddess = {
+        GODDESS_COLORS.get(row["chara_id"]): row["venus_level"]
+        for row in tree["goddess_levels"] or []
+    }
+    levels = tuple(clamp(by_goddess.get(color, 0), 0, 5) for color in COLORS)
+    active = next(
+        (
+            GODDESS_COLORS[e["chara_id"]]
+            for e in tree["active_effects"] or []
+            if e["chara_id"] in GODDESS_COLORS
+        ),
+        None,
+    )
+    ready = (
+        (tree["completed_wisdom"] or {}).get("color") if tree["wisdom_ready"] else None
+    )
+    facility = tuple(
+        (
+            rng.randint(max(0, 12 * (entry["level"] - 1)), entry["next_level_at"] - 1)
+            if entry.get("next_level_at") is not None
+            else 48
+        )
+        for name in STATS
+        for entry in (
+            snapshot["facility_progress"].get(name, {"level": 1, "next_level_at": 12}),
+        )
+    )
+    used = frozenset(
+        row["group_member_id"]
+        for row in snapshot["recreation"]["supports"]
+        if row.get("group_member_id") and (row.get("story_step") or 0) > 0
+    )
+    hints = tuple(
+        sorted(
+            (row["skill_id"], row.get("level", 1))
+            for row in snapshot["skill_hints"] or []
+            if "skill_id" in row
+        )
+    )
+    return State(
+        snapshot["turn"],
+        tuple(snapshot["stats"][k] for k in STATS),
+        snapshot["skill_points"],
+        snapshot["energy"],
+        snapshot["max_energy"],
+        snapshot["motivation"],
+        snapshot.get("fans") or 0,
+        tuple(snapshot["bonds_by_partner"].get(i, 0) for i in range(1, 7)),
+        facility,
+        fragments,
+        crystals,
+        levels,
+        ready,
+        active,
+        frozenset(snapshot["condition_ids"] or []),
+        hints,
+        used,
+    )
+
+
+def make_model(snapshot, config):
+    trainee = config.get("trainees", {}).get(str(snapshot["card_id"]), {})
+    card_catalog = config.get("cards", {})
+    rows = snapshot["support_cards"] or []
+    card_ids = [row["support_card_id"] for row in rows]
+    targets = config.get("targets", TARGETS)
+    weights = {k: config.get("stat_weights", {}).get(k, 1.0) for k in STATS}
+    if set(targets) != set(STATS) or any(
+        type(v) is not int or v < 0 for v in targets.values()
+    ):
+        raise ValueError("targets must contain five nonnegative integer stat minimums")
+    sp_weight = config.get("sp_weight", 0.65)
+    surplus_weight = config.get("surplus_weight", 0.0)
+    hint_weight = config.get("hint_weight", 1.0)
+    if any(
+        not math.isfinite(x) or x < 0
+        for x in (*weights.values(), sp_weight, surplus_weight, hint_weight)
+    ):
+        raise ValueError("utility weights must be finite and nonnegative")
+    cards = tuple(card_catalog.get(str(i), {}) for i in card_ids)
+    return Model(
+        cards,
+        tuple(row["position"] for row in rows),
+        tuple(snapshot["stat_caps"][k] for k in STATS),
+        config.get("growth", trainee.get("growth", {})),
+        targets,
+        weights,
+        {int(k): v for k, v in config.get("races", trainee.get("races", {})).items()},
+        tuple(
+            x
+            for x in snapshot["recreation"]["supports"]
+            if x["outing_flag"] and x["reward_reference"]
+        ),
+        config.get("race_bonus", sum(card.get("race_bonus", 0) for card in cards)),
+        sp_weight,
+        surplus_weight,
+        hint_weight,
+        tuple(dict.fromkeys(i for i in card_ids if str(i) not in card_catalog)),
+        config.get("event_probabilities", {}),
+        {int(k): v for k, v in config.get("chain_value", {}).items()},
+        config.get("practice_perfect_tail_value", 0.0),
+    )
+
+
+def wisdom_color(fragments, rng):
+    left, right = (fragment_color(fragments[i]) for i in (0, 4))
+    if left == right:
+        return left
+    counts = {
+        color: sum(fragment_color(p) == color for p in fragments)
+        for color in (left, right)
+    }
+    return (
+        rng.choice((left, right))
+        if counts[left] == counts[right]
+        else max(counts, key=counts.get)
+    )
+
+
+def grow_tree(old, crystals, offers, rng):
+    pieces = old
+    nodes = {slot: (piece, value) for slot, piece, value in crystals}
+    ready = None
+    for piece in offers[: 8 - len(old)]:
+        pieces += (piece,)
+        size = len(pieces)
+        if size % 2 == 0:
+            slot = 8 + size // 2
+            children = pieces[-2:]
+            nodes[slot] = combine(*children, rng)
+        if size % 4 == 0:
+            slot = 12 + size // 4
+            right = 8 + size // 2
+            if (
+                right - 1 not in nodes
+            ):  # Some live revisions precede crystal materialization.
+                nodes[right - 1] = combine(*pieces[-4:-2], rng)
+            nodes[slot] = combine(nodes[right - 1][0], nodes[right][0], rng)
+        if size == 8:
+            ready = wisdom_color(pieces, rng)
+    return pieces, tuple((k, *v) for k, v in sorted(nodes.items())), ready
+
+
+def combine(left, right, rng):
+    color, lt = FRAGMENTS[left]
+    other, rt = FRAGMENTS[right]
+    kind = lt if rng.random() < 0.8 else rt
+    return 1 + 8 * COLORS.index(color) + TRACKS.index(kind), 2 + (color != other)
+
+
+def activate(s, color):
+    if color is None:
+        return s
+    levels = list(s.levels)
+    i = COLORS.index(color)
+    levels[i] = min(5, levels[i] + 1)
+    return replace(
+        s,
+        active=color,
+        ready=None,
+        levels=tuple(levels),
+        energy=min(s.max_energy, s.energy + 50) if color == "red" else s.energy,
+        mood=5 if color == "red" else s.mood,
+    )
+
+
+def apply(s, action, outcome, model, rng):
+    s = activate(s, action.absorb)
+    gains = outcome.gains.copy()
+    bonds = list(s.bonds)
+    points = list(s.facility)
+    hints = dict(s.hints)
+    dead_chains = s.dead_chains
+    conditions = set(s.conditions)
+    for slot, value in outcome.bonds:
+        if 1 <= slot <= len(bonds):
+            bonds[slot - 1] = clamp(bonds[slot - 1] + value, 0, 100)
+    for effect in outcome.effects:
+        kind = effect["kind"]
+        if kind == "gain_condition":
+            conditions.add(effect["condition_id"])
+            if effect["condition_id"] == 10:
+                conditions.discard("practice_poor")
+        elif kind == "skill_hint":
+            key = effect["skill_id"]
+            hints[key] = clamp(hints.get(key, 0) + effect["levels"], 0, 5)
+        elif kind == "end_support_chain":
+            dead_chains |= {effect["support_card_id"]}
+        elif kind == "cure_negative":
+            conditions.difference_update(("night_owl", "practice_poor"))
+        elif kind == "condition":
+            conditions.add(effect["name"])
+    pieces, crystals, ready = s.fragments, s.crystals, s.ready
+    if outcome.facility and not camp(s.turn):
+        points[STATS.index(outcome.facility)] += 2
+    if s.active is not None and action.turn_cost:
+        pieces, crystals, ready = (), (), None
+    elif outcome.fragments:
+        for piece in outcome.fragments[: 8 - len(pieces)]:
+            kind = FRAGMENTS[piece][1]
+            if kind in STATS:
+                points[STATS.index(kind)] += 1
+        pieces, crystals, new_ready = grow_tree(
+            pieces, crystals, outcome.fragments, rng
+        )
+        ready = new_ready or ready
+
+    if action.turn_cost and s.turn in YEAR_END:
+        year, base_stat, sp = YEAR_END[s.turn]
+        ratio = (1 + model.race_bonus / 100) * (1.35 if s.active == "red" else 1)
+        for idx, key in enumerate(STATS):
+            gains[key] = gains.get(key, 0) + int(base_stat * ratio)
+            points[idx] += 8
+        red = (20, 30, 45)[year - 1] if s.levels[0] >= year else 0
+        gains["skill_points"] = gains.get("skill_points", 0) + int((sp + red) * ratio)
+        if s.levels[2] >= year:
+            for _ in range(year):
+                key = rng.choice(STATS)
+                gains[key] += int(10 * ratio)
+    if action.turn_cost and s.turn == FINISH - 1:
+        ratio = (1 + model.race_bonus / 100) * (1.35 if s.active == "red" else 1)
+        for key in STATS:
+            gains[key] = gains.get(key, 0) + int(20 * ratio)
+        gains["skill_points"] = gains.get("skill_points", 0) + int(80 * ratio)
+
+    if action.turn_cost and ("night_owl" in s.conditions) and rng.random() < 0.25:
+        gains["energy"] = gains.get("energy", 0) - 10
+        if rng.random() < 0.23:
+            gains["motivation"] = gains.get("motivation", 0) - 1
+    max_energy = s.max_energy + gains.get("max_energy", 0)
+    fans = s.fans + gains.get("fans", 0)
+    fan_floor = (
+        model.races.get(s.turn, {}).get("fan_floor", 0) if action.turn_cost else 0
+    )
+    return replace(
+        s,
+        turn=s.turn + action.turn_cost,
+        stats=tuple(
+            clamp(current + gains.get(key, 0), 1, cap)
+            for key, current, cap in zip(STATS, s.stats, model.caps, strict=True)
+        ),
+        sp=s.sp + gains.get("skill_points", 0),
+        mood=clamp(s.mood + gains.get("motivation", 0), 1, 5),
+        energy=clamp(s.energy + gains.get("energy", 0), 0, max_energy),
+        max_energy=max_energy,
+        fans=fans,
+        fan_shortfall=s.fan_shortfall + max(0, fan_floor - fans),
+        bonds=tuple(bonds),
+        facility=tuple(min(48, value) for value in points),
+        fragments=pieces,
+        crystals=crystals,
+        ready=ready,
+        active=None if action.turn_cost else s.active,
+        conditions=frozenset(conditions),
+        hints=tuple(sorted(hints.items())),
+        dead_chains=dead_chains,
+        outing_used=s.outing_used | ({outcome.outing} if outcome.outing else set()),
+    )
+
+
+def rest(s, offer):
+    if camp(s.turn):
+        return Action(
+            "Camp rest", (Outcome(1, {"energy": 40, "motivation": 1}, offer),)
+        )
+    return Action(
+        "Rest",
+        tuple(
+            Outcome(
+                n / 3833,
+                {"energy": energy},
+                offer,
+                effects=({"kind": "condition", "name": "night_owl"},) if night else (),
+            )
+            for n, energy, night in REST
+        ),
+    )
+
+
+def recreation(offer):
+    return Action(
+        "Trainee Recreation",
+        tuple(
+            Outcome(n / 100, {"energy": energy, "motivation": mood}, offer)
+            for n, energy, mood in RECREATION
+        ),
+    )
+
+
+def training(name, delta, risk, offer, bonds):
+    success = Outcome(1 - risk, delta, offer, bonds, facility=name)
+    fail = {"energy": delta.get("energy", 0)}
+    if name != "wit":
+        fail.update({name: -5, "motivation": -1})
+    # Simplified ordinary failure. Current-board failure probability comes from the export.
+    return Action(name.title(), (success, Outcome(risk, fail)) if risk else (success,))
+
+
+def race(s, model, offer):
+    spec = model.races.get(s.turn, {})
+    label = spec.get("name", "Race (generic win)")
+    ratio = (1 + model.race_bonus / 100) * (1.35 if s.active == "red" else 1)
+    # The optional-race stat allocation is a uniform uncertainty model.
+    all_stats = spec.get("all_stats", 0)
+    single = spec.get("single_stat", 10)
+    base = {key: int(all_stats * ratio) for key in STATS if all_stats}
+    base.update(
+        skill_points=int(spec.get("sp", 45) * ratio),
+        energy=spec.get("energy", 0 if spec.get("mandatory") else -15),
+        fans=spec.get("fans", 0),
+    )
+    if not single:
+        return Action(label, (Outcome(1, base, offer),))
+    return Action(
+        label,
+        tuple(
+            Outcome(
+                0.2, dict(base, **{key: base.get(key, 0) + int(single * ratio)}), offer
+            )
+            for key in STATS
+        ),
+    )
+
+
+def outing_actions(s, model, offer):
+    for row in model.outings:
+        member = row.get("group_member_id")
+        if not member or member in s.outing_used:
+            continue
+        ref = row["reward_reference"]
+        gains = ref["deltas"].copy()
+        bond = gains.pop("bond", 0)
+        effects = (
+            ({"kind": "cure_negative"},) if ref.get("cures_negative_conditions") else ()
+        )
+        yield Action(
+            row["group_member_name"] or f"Support outing #{member}",
+            (
+                Outcome(
+                    1,
+                    gains,
+                    offer,
+                    ((row["support_slot"], bond),),
+                    effects=effects,
+                    outing=member,
+                ),
+            ),
+        )
+
+
+def support_bonds(slots, hinted=()):
+    return tuple(
+        (slot, 7 + (5 if slot in hinted else 0)) for slot in slots if 1 <= slot <= 6
+    )
+
+
+def half_gain(value, gain):
+    ordinary = min(max(0, 1200 - value), gain)
+    return ordinary + (gain - ordinary) // 2
+
+
+def base_training(s, model, name, members):
+    index = STATS.index(name)
+    level = 5 if camp(s.turn) else 1 + s.facility[index] // 12
+    if s.active == "red":
+        level = 6
+    main, *other, energy = BASE[name][level - 1]
+    base = dict(zip((name, *SECONDARY[name]), (main, *other), strict=True))
+    base["skill_points"] = 5
+    flat = dict.fromkeys(TRACKS, 0)
+    train_effect = sum(INSIGHT_TRAIN[i] for i in s.levels) * 100
+    mood_effect = 0
+    friendship = 1.0
+    rainbow = False
+    for index in members:
+        card = model.cards[index]
+        slot = model.slots[index]
+        for key, val in card.get("flat", {}).items():
+            flat[key] += val
+        max_bond = s.bonds[slot - 1] == 100
+        train_effect += card.get("training", 0) + card.get("level_training", 0) * min(
+            level, 5
+        )
+        mood_effect += card.get("mood", 0) + (
+            card.get("max_bond_mood", 0) if max_bond else 0
+        )
+        if max_bond:
+            flat["skill_points"] += card.get("max_bond_sp", 0)
+        joins_friendship = (
+            s.active == "yellow"
+            and (not card.get("friend", False) or card.get("group", False))
+            or s.bonds[slot - 1] >= 80
+            and card.get("type") == name
+        )
+        if joins_friendship:
+            rainbow = True
+            friendship *= 1 + card.get("friendship", 0) / 100
+            if max_bond:
+                friendship *= 1 + card.get("max_bond_friendship", 0) / 100
+            if name == "wit":
+                energy += card.get("wit_recovery", 0)
+    tree_bonus = dict.fromkeys(TRACKS, 0)
+    for piece, value in [(p, 1) for p in s.fragments] + [
+        (p, v) for _, p, v in s.crystals
+    ]:
+        tree_bonus[FRAGMENTS[piece][1]] += value
+    mood = 1 + 0.10 * (s.mood - 3) * (1 + mood_effect / 100)
+    common = friendship * mood * (1 + train_effect / 100) * (1 + 0.05 * len(members))
+    gains = {
+        key: min(
+            100,
+            int(
+                (amount + flat[key] + tree_bonus[key])
+                * common
+                * (1 + model.growth.get(key, 0) / 100)
+            ),
+        )
+        for key, amount in base.items()
+    }
+    for index, key in enumerate(STATS):
+        if key in gains:
+            gains[key] = half_gain(s.stats[index], gains[key])
+    if energy < 0:
+        energy = math.ceil(energy * (1 - RED_DISCOUNT[s.levels[0]]))
+    gains["energy"] = energy
+    # Explicit v1 failure curve for unobserved boards, calibrated separately from game previews.
+    reserve = s.energy + min(0, energy)
+    risk = clamp((40 - reserve) * 0.012, 0, 0.95)
+    if name == "wit":
+        risk *= 0.65
+    risk = clamp(risk - (0.02 if 10 in s.conditions else 0), 0, 1)
+    return gains, risk, rainbow
+
+
+def draw_offer(s, rng, facility=None, double=0):
+    if len(s.fragments) >= 8 or s.turn < 3 or s.active:
+        return ()
+    color = rng.randrange(3)
+    weights = [1] * 6
+    if facility is not None:
+        for key in (facility, *SECONDARY[facility], "skill_points"):
+            weights[TRACKS.index(key)] = 4
+    kind = rng.choices(range(6), weights)[0]
+    n = 2 if len(s.fragments) <= 6 and rng.random() < double else 1
+    return (1 + 8 * color + kind,) * n
+
+
+def sampled_board(s, model, rng):
+    # 100 each, 50 absent, and specialty priority modifies the preferred weight.
+    placements = {name: [] for name in STATS}
+    for idx, card in enumerate(model.cards):
+        weights = [100] * 5 + [50 if not card.get("friend") else 100]
+        specialty = card.get("type")
+        if specialty in placements:
+            weights[STATS.index(specialty)] = (100 + card.get("priority", 0)) * (
+                1 + card.get("unique_priority", 0) / 100
+            )
+        name = rng.choices((*STATS, None), weights)[0]
+        if name is not None:
+            placements[name].append(idx)
+    offers = {name: rng.randrange(2**32) for name in (*STATS, "rest", "outing", "race")}
+    actions = []
+    for color in (None, s.ready) if s.ready else (None,):
+        now = activate(s, color)
+        options = []
+        spec = model.races.get(now.turn, {})
+        if spec.get("mandatory"):
+            options.append(
+                race(
+                    now, model, draw_offer(now, random.Random(offers["race"]), double=1)
+                )
+            )
+        else:
+            for name, members in placements.items():
+                delta, risk, rainbow = base_training(now, model, name, members)
+                chance = (0.45 if name == "wit" else 1) if rainbow else 0
+                offer = draw_offer(now, random.Random(offers[name]), name, chance)
+                options.append(
+                    training(
+                        name,
+                        delta,
+                        risk,
+                        offer,
+                        support_bonds(model.slots[i] for i in members),
+                    )
+                )
+            options.append(
+                rest(now, draw_offer(now, random.Random(offers["rest"]), double=0.19))
+            )
+            offer = draw_offer(now, random.Random(offers["outing"]), double=0.24)
+            if not camp(now.turn):
+                options.append(recreation(offer))
+                options.extend(outing_actions(now, model, offer))
+            if spec.get("optional"):
+                options.append(
+                    race(
+                        now,
+                        model,
+                        draw_offer(now, random.Random(offers["race"]), double=0.20),
+                    )
+                )
+        actions.extend(with_activation(options, color))
+    return actions
+
+
+def with_activation(actions, color):
+    if color is None:
+        return actions
+    return [
+        replace(a, name=f"Absorb {color.title()} + {a.name}", absorb=color)
+        for a in actions
+    ]
+
+
+def event_actions(snapshot, model):
+    bond_slots = {
+        row["support_card_id"]: row["position"]
+        for row in snapshot["support_cards"] or []
+    }
+    actions = []
+    if len(snapshot["event_options"]) != 1:
+        return actions
+    for event in snapshot["event_options"]:
+        for choice in event["choice_actions"]:
+            branches = choice["branches"]
+            key = f'{event["story_id"]}:{choice["choice_id"]}'
+            probabilities = model.event_probabilities.get(
+                key, [1 / len(branches)] * len(branches)
+            )
+            if (
+                len(probabilities) != len(branches)
+                or any(not math.isfinite(p) or p < 0 for p in probabilities)
+                or not math.isclose(sum(probabilities), 1)
+            ):
+                raise ValueError(f"Invalid branch probabilities for {key}")
+            outcomes = []
+            for probability, branch in zip(probabilities, branches, strict=True):
+                bonds = tuple(
+                    (bond_slots[e["support_card_id"]], e["amount"])
+                    for e in branch["effects"]
+                    if e["kind"] == "bond" and e.get("support_card_id") in bond_slots
+                )
+                outcomes.append(
+                    Outcome(
+                        probability,
+                        branch["deltas"],
+                        bonds=bonds,
+                        effects=tuple(branch["effects"]),
+                    )
+                )
+            label = (
+                choice["button"].title()
+                if choice["button"]
+                else f'Choice ID {choice["choice_id"]}'
+            )
+            actions.append(Action(label, tuple(outcomes), turn_cost=0))
+    return actions
+
+
+def root_actions(snapshot, s, model):
+    if snapshot["event_options"]:
+        return event_actions(snapshot, model)
+    if not snapshot["decision_ready"] or s.turn >= FINISH:
+        return []
+    options = []
+    training_seen = any(
+        m["available"] and m["kind"] == "training" for m in snapshot["actions"]
+    )
+    for color in (None, s.ready) if s.ready else (None,):
+        now = activate(s, color)
+        actions = []
+        seen_recreation = False
+        for move in snapshot["actions"]:
+            if not move["available"]:
+                continue
+            kind, name = move["kind"], move["name"]
+            offer = () if now.active else fragment_ids(move["decoded_fragments"])
+            if kind == "training" and move["success_delta"] is not None:
+                delta, risk = move["success_delta"], move["failure_probability"]
+                if color in ("red", "yellow"):
+                    indices = tuple(
+                        i
+                        for i, slot in enumerate(model.slots)
+                        if slot in move["training_partner_ids"]
+                    )
+                    delta, risk, _ = base_training(now, model, name, indices)
+                if risk is not None:
+                    actions.append(
+                        training(
+                            name,
+                            delta,
+                            risk,
+                            offer,
+                            support_bonds(
+                                move["training_partner_ids"], move["hint_partner_ids"]
+                            ),
+                        )
+                    )
+            elif kind == "rest":
+                actions.append(rest(now, offer))
+            elif kind == "recreation" and not seen_recreation:
+                seen_recreation = True
+                group_offer = (
+                    ()
+                    if now.active
+                    else (offer or fragment_ids(snapshot["recreation_fragments"]))
+                )
+                actions.append(recreation(group_offer))
+                actions.extend(outing_actions(now, model, group_offer))
+            elif kind == "race_entry":
+                action = race(now, model, offer)
+                if not training_seen and now.turn not in model.races:
+                    # Objective gate observed, but its exact race is not configured.
+                    action = replace(
+                        action,
+                        outcomes=tuple(
+                            replace(x, gains=dict(x.gains, energy=0))
+                            for x in action.outcomes
+                        ),
+                    )
+                actions.append(action)
+        options.extend(with_activation(actions, color))
+    return options
+
+
+def utility(s, model):
+    # Career-end objective. Once a minimum is met, only the configured surplus value applies.
+    return (
+        model.sp_weight * s.sp
+        + model.hint_weight * sum(level for _, level in s.hints)
+        - 0.02 * s.fan_shortfall
+        - sum(model.chain_value.get(card_id, 0) for card_id in s.dead_chains)
+        + sum(
+            model.weights[key]
+            * (
+                -max(0, model.targets[key] - value)
+                + model.surplus_weight * max(0, value - model.targets[key])
+            )
+            for key, value in zip(STATS, s.stats, strict=True)
+        )
+    )
+
+
+def continuation(s, model):
+    if s.turn >= FINISH:
+        return utility(s, model)
+    # Short-horizon residual value. Energy is valuable for subsequent boards;
+    # near the finale the pressure to preserve it falls.
+    remaining = FINISH - s.turn
+    bond_value = sum(min(80, b) for b in s.bonds) * 0.028 * min(remaining / 16, 1)
+    fragment_value = 1.5 * len(s.fragments) + (4 if s.ready else 0)
+    return (
+        utility(s, model)
+        + bond_value
+        + (0.28 * s.energy + 2 * (s.mood - 3) + fragment_value) * min(remaining / 3, 1)
+        + (sum(s.levels) * 3 + sum(s.facility) * 0.10) * min(remaining / 12, 1)
+        + (
+            model.practice_perfect_tail_value * remaining / 77
+            if 10 in s.conditions
+            else 0
+        )
+    )
+
+
+def expected_one(s, action, model, seed):
+    return sum(
+        outcome.weight
+        * continuation(apply(s, action, outcome, model, random.Random(seed)), model)
+        for outcome in action.outcomes
+        if outcome.weight
+    )
+
+
+def draw_outcome(action, rng):
+    return rng.choices(action.outcomes, [x.weight for x in action.outcomes])[0]
+
+
+def rank(snapshot, config, *, horizon=4, samples=96, seed=1):
+    """Rank current actions by Monte Carlo rollout with a board-aware one-step policy."""
+    if samples < 2 or horizon < 1:
+        raise ValueError("horizon must be positive and samples must be at least 2")
+    model = make_model(snapshot, config)
+    start = initial_state(snapshot, random.Random(seed))
+    actions = root_actions(snapshot, start, model)
+    if not actions:
+        return {
+            "status": "no modeled decision in this snapshot",
+            "turn": start.turn,
+            "rankings": [],
+        }
+    seeds = random.Random(seed).sample(range(2**32), samples)
+    outcomes = []
+    for index, action in enumerate(actions):
+        scores = []
+        states = []
+        for trial in seeds:
+            # Paired uncertainty for all root actions. Separate RNGs per simulated turn
+            # keep different action branches from shifting the next board's random draws.
+            state = initial_state(snapshot, random.Random(trial))
+            first = root_actions(snapshot, state, model)[index]
+            rng = random.Random(trial ^ 0x5EED)
+            state = apply(state, first, draw_outcome(first, rng), model, rng)
+            end = min(FINISH, start.turn + horizon)
+            while state.turn < end:
+                step_seed = (trial << 8) + state.turn
+                board = sampled_board(state, model, random.Random(step_seed))
+                choice = max(
+                    board, key=lambda a: expected_one(state, a, model, step_seed + 17)
+                )
+                rng = random.Random(step_seed + 29)
+                state = apply(state, choice, draw_outcome(choice, rng), model, rng)
+            scores.append(continuation(state, model))
+            states.append(state)
+        outcomes.append((action, scores, states))
+    outcomes.sort(key=lambda row: statistics.mean(row[1]), reverse=True)
+    best_scores = outcomes[0][1]
+    return {
+        "status": "ranked",
+        "turn": start.turn,
+        "sample_count": samples,
+        "seed": seed,
+        "horizon": horizon,
+        "targets": model.targets,
+        "unknown_card_ids": model.unknown_cards,
+        "warnings": [
+            "Future boards and the cutoff value are approximations.",
+            "Unspecified event-branch probabilities are uniform; unmapped effects are unscored.",
+            "Race wins are assumed. Unlisted optional races and future random support events are not modeled.",
+        ],
+        "rankings": [
+            {
+                "action": action.name,
+                "score": statistics.mean(scores) - continuation(start, model),
+                "behind_best": statistics.mean(
+                    a - b for a, b in zip(best_scores, scores)
+                ),
+                "paired_se": statistics.stdev(
+                    a - b for a, b in zip(best_scores, scores)
+                )
+                / math.sqrt(samples),
+                "mean_stats": {
+                    name: statistics.mean(s.stats[i] for s in states)
+                    for i, name in enumerate(STATS)
+                },
+                "mean_sp": statistics.mean(s.sp for s in states),
+                "mean_energy": statistics.mean(s.energy for s in states),
+                "expected_immediate_gains": {
+                    key: sum(o.weight * o.gains.get(key, 0) for o in action.outcomes)
+                    for key in sorted({k for o in action.outcomes for k in o.gains})
+                },
+            }
+            for action, scores, states in outcomes
+        ],
+    }
+
+
+def parse_targets(values):
+    return dict(zip(STATS, (int(v) for v in values.split(",")), strict=True))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "path", type=Path, help="umadump ZIP, career/turns folder or turn JSON"
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path(__file__).with_name("champions_meeting.json"),
+    )
+    parser.add_argument(
+        "--targets", help="five minimums in Speed,Stamina,Power,Guts,Wit order"
+    )
+    parser.add_argument(
+        "--turn", type=int, help="replay the last actionable snapshot for one turn"
+    )
+    parser.add_argument(
+        "--story-id",
+        type=int,
+        help="replay the latest ranked occurrence of an event story",
+    )
+    parser.add_argument("--horizon", type=int, default=4)
+    parser.add_argument("--samples", type=int, default=96)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--watch", action="store_true")
+    parser.add_argument("--json", action="store_true", help="emit ranking as JSON")
+    args = parser.parse_args(argv)
+    if args.watch and (args.turn is not None or args.story_id is not None):
+        parser.error("--turn and --story-id are for replay")
+    try:
+        config = json.loads(args.config.read_text(encoding="utf-8"))
+        if args.targets:
+            config["targets"] = parse_targets(args.targets)
+        if args.watch:
+            sources = watch_snapshots(args.path)
+        else:
+            candidates = [
+                (name, state)
+                for name, state in iter_snapshots(args.path)
+                if (args.turn is None or state["turn"] == args.turn)
+                and (
+                    args.story_id is None
+                    or any(
+                        event["story_id"] == args.story_id and event["choice_actions"]
+                        for event in state["event_options"]
+                    )
+                )
+            ]
+            if not candidates:
+                raise ValueError("No matching snapshot or modeled event choices")
+            if args.turn is None:
+                sources = candidates[-1:]
+            else:
+                actionable = [
+                    row
+                    for row in candidates
+                    if row[1]["decision_ready"]
+                    or row[1]["decision_kind"] == "event_choice"
+                ]
+                sources = (actionable or candidates)[-1:]
+        last_state = None
+        for name, state in sources:
+            if state == last_state:
+                continue
+            last_state = state
+            result = rank(
+                state,
+                config,
+                horizon=args.horizon,
+                samples=args.samples,
+                seed=args.seed,
+            )
+            if args.json:
+                print(json.dumps({"source": name, **result}), flush=True)
+            else:
+                print(
+                    f'Turn {result["turn"]} | {name} | {result["status"]}', flush=True
+                )
+                if result["rankings"]:
+                    print(
+                        f'Model horizon {result["horizon"]} turns, {result["sample_count"]} paired rollouts per action'
+                    )
+                    if result["unknown_card_ids"]:
+                        print(
+                            f'Cards using neutral support data {result["unknown_card_ids"]}'
+                        )
+                    print(
+                        f'{"Action":<37} {"Utility":>9} {"Gap":>8} {"Pair SE":>8} {"Mean SP":>9} {"Energy":>8}'
+                    )
+                    for row in result["rankings"]:
+                        print(
+                            f'{row["action"]:<37} {row["score"]:>9.2f} {row["behind_best"]:>8.2f} '
+                            f'{row["paired_se"]:>8.2f} {row["mean_sp"]:>9.1f} {row["mean_energy"]:>8.1f}'
+                        )
+                    sys.stdout.flush()
+    except KeyboardInterrupt:
+        return 0
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
